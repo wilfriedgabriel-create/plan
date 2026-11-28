@@ -1,0 +1,988 @@
+'use strict';
+/* Wilfrieds Plan – Dashboard für Outlook-Kalender, Microsoft To Do und OneNote (v5) */
+
+const C = window.MEINE_WOCHE_CONFIG;
+const G = 'https://graph.microsoft.com/v1.0';
+const SCOPES = ['User.Read', 'Calendars.Read', 'Tasks.ReadWrite', 'Notes.ReadWrite', 'MailboxSettings.Read', 'offline_access'];
+const WRITE_CAL = ['Calendars.ReadWrite']; // wird erst beim ersten Anlegen/Ändern/Löschen eines Termins angefordert
+const HOST = window.chrome && window.chrome.webview ? window.chrome.webview : null; // Desktop-Fenster
+const MOBILE = !HOST && /Android|iPhone|iPad/i.test(navigator.userAgent); // Handy: Anmeldung per Weiterleitung statt Aufklappfenster
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin';
+const DAY_NAMES = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const DAY_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+const OUTLOOK_COLORS = { preset0: '#e74856', preset1: '#ff8c00', preset2: '#8e562e', preset3: '#e3c800', preset4: '#47d041', preset5: '#00b7c3', preset6: '#9fbb07', preset7: '#0078d7', preset8: '#8764b8', preset9: '#c239b3', preset10: '#7a7574', preset11: '#4c4a48', preset12: '#69797e', preset13: '#393939', preset14: '#000000', preset15: '#a80000', preset16: '#ca5010', preset17: '#5d2e0c', preset18: '#986f0b', preset19: '#0b6a0b', preset20: '#038387', preset21: '#537000', preset22: '#004e8c', preset23: '#5c2d91', preset24: '#881798' };
+
+const state = {
+  view: 'day',
+  seelen: null,
+  anchor: startOfDay(new Date()),
+  events: [],
+  cache: new Map(),
+  tasks: [],
+  lists: [],
+  sections: [],
+  categoryMap: {},
+  selectedId: null,
+  account: null,
+  demo: false,
+  loadSeq: 0
+};
+let msalApp = null;
+
+/* ---------- Hilfsfunktionen ---------- */
+const $ = id => document.getElementById(id);
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c);
+  return el;
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+function startOfDay(d) { d = new Date(d); d.setHours(0, 0, 0, 0); return d; }
+function addDays(d, n) { d = new Date(d); d.setDate(d.getDate() + n); return d; }
+function mondayOf(d) { d = startOfDay(d); return addDays(d, -((d.getDay() + 6) % 7)); }
+function dayKey(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function parseDay(s) { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); }
+function isoWeek(d) { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const n = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - n); return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7); }
+const fmtTime = d => d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+const fmtDate = (d, o) => d.toLocaleDateString('de-DE', o);
+const weekKey = () => dayKey(mondayOf(state.anchor));
+
+/* Graph liefert Zeiten ohne Zonenkennung (Standard: UTC). Ganztägige Termine sind reine Kalendertage. */
+function graphDate(dt, allDay) {
+  if (!dt) return null;
+  if (allDay) return parseDay(dt.dateTime);
+  const s = dt.dateTime.slice(0, 23);
+  return new Date(!dt.timeZone || dt.timeZone === 'UTC' ? s + 'Z' : s);
+}
+const evStart = e => graphDate(e.start, e.isAllDay);
+const evEnd = e => graphDate(e.end, e.isAllDay) || evStart(e);
+function evDays(e) {
+  const s = startOfDay(evStart(e)); let end = evEnd(e);
+  if (end > evStart(e)) end = new Date(end - 1);
+  const out = []; for (let d = s, i = 0; d <= end && i < 62; d = addDays(d, 1), i++) out.push(dayKey(d));
+  return out.length ? out : [dayKey(s)];
+}
+function taskDue(t) { return t.dueDateTime ? startOfDay(graphDate(t.dueDateTime, false)) : null; }
+function eventColor(e) { const n = (e.categories || [])[0]; return (n && state.categoryMap[n]) || null; }
+
+/* ---------- Statusanzeige ---------- */
+let statusTimer;
+function status(text, kind = 'info') {
+  const el = $('status'); clearTimeout(statusTimer);
+  el.textContent = text || ''; el.className = 'status' + (text ? ' show ' + kind : '');
+  el.title = kind === 'error' ? 'Klicken zum Ausblenden' : '';
+  if (text && kind === 'info') statusTimer = setTimeout(() => el.classList.remove('show'), 4500);
+}
+function errText(e) {
+  const m = String(e && e.message || e);
+  try { const j = JSON.parse(m.slice(m.indexOf('{'))); return j.error?.message || m; } catch { return m; }
+}
+
+/* ---------- Datenspeicher: localStorage + (im Desktop-Fenster) Datei im App-Ordner ---------- */
+const store = {
+  data: { links: {}, focus: {}, prefs: {} }, remote: false, timer: null,
+  readLocal() {
+    const d = { links: {}, focus: {}, prefs: {} };
+    try { d.prefs = JSON.parse(localStorage.getItem('mw-prefs') || '{}') || {}; } catch { }
+    try { d.links = JSON.parse(localStorage.getItem('mw-links') || '{}') || {}; } catch { }
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k.startsWith('mw-focus-')) continue;
+      // Ältere Versionen haben den Wochenschlüssel um die Zeitzone verschoben (Sonntag statt Montag).
+      let day = parseDay(k.slice(9)); if (isNaN(day)) continue;
+      if (day.getDay() !== 1) day = mondayOf(addDays(day, 1));
+      const key = dayKey(day); if (!(key in d.focus) || day.getDay() === 1) d.focus[key] = localStorage.getItem(k);
+    }
+    return d;
+  },
+  writeLocal() {
+    try {
+      localStorage.setItem('mw-links', JSON.stringify(this.data.links));
+      localStorage.setItem('mw-prefs', JSON.stringify(this.data.prefs));
+      for (const [k, v] of Object.entries(this.data.focus)) localStorage.setItem('mw-focus-' + k, v);
+    } catch { }
+  },
+  async init() {
+    this.data = this.readLocal();
+    try {
+      const r = await fetch('/api/state', { headers: { 'X-MeineWoche': '1' }, cache: 'no-store' });
+      if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
+        const remote = await r.json(); this.remote = true;
+        const before = JSON.stringify(remote);
+        this.data = { links: { ...this.data.links, ...(remote.links || {}) }, focus: { ...this.data.focus, ...(remote.focus || {}) }, prefs: { ...this.data.prefs, ...(remote.prefs || {}) } };
+        if (JSON.stringify(this.data) !== before) this.push();
+      }
+    } catch { }
+    this.writeLocal();
+  },
+  save() { this.writeLocal(); if (this.remote) { clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 400); } },
+  push() { return fetch('/api/state', { method: 'PUT', headers: { 'X-MeineWoche': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(this.data) }).catch(() => { }); }
+};
+
+/* ---------- Microsoft Graph ---------- */
+async function token(scopes = SCOPES) {
+  try { return (await msalApp.acquireTokenSilent({ scopes, account: state.account })).accessToken; }
+  catch (e) {
+    if (e instanceof msal.InteractionRequiredAuthError && MOBILE) { await msalApp.acquireTokenRedirect({ scopes, account: state.account }); return new Promise(() => { }); } // Seite wechselt zur Anmeldung
+    if (e instanceof msal.InteractionRequiredAuthError) return (await msalApp.acquireTokenPopup({ scopes, account: state.account })).accessToken;
+    throw e;
+  }
+}
+async function graph(path, { scopes, ...opt } = {}) {
+  const t = await token(scopes);
+  const r = await fetch(path.startsWith('http') ? path : G + path, { ...opt, headers: { Authorization: `Bearer ${t}`, ...(opt.headers || {}) } });
+  if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
+  return r.status === 204 ? null : r.json();
+}
+async function graphAll(path) {
+  const out = []; let url = path;
+  while (url) { const r = await graph(url); out.push(...(r.value || [])); url = r['@odata.nextLink'] || null; }
+  return out;
+}
+const jsonBody = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+async function login() {
+  if (!msalApp) return status('Zuerst in config.js die Client-ID eintragen.', 'error');
+  try {
+    if (MOBILE) return await msalApp.loginRedirect({ scopes: SCOPES, extraScopesToConsent: WRITE_CAL, prompt: 'select_account' });
+    const r = await msalApp.loginPopup({ scopes: SCOPES, extraScopesToConsent: WRITE_CAL, prompt: 'select_account' });
+    state.account = r.account; state.demo = false; setSignedIn(true); await refresh();
+  } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); }
+}
+function setSignedIn(v) {
+  $('refreshBtn').disabled = !v; $('addTaskBtn').disabled = !v; $('weekPageBtn').disabled = !v;
+  $('loginBtn').textContent = v ? state.account.username : 'Mit Microsoft anmelden';
+  $('loginBtn').classList.toggle('primary', !v); $('loginBtn').classList.toggle('ghost', v);
+  $('loginBtn').title = v ? 'Konto wechseln' : '';
+  $('demoBtn').classList.toggle('hidden', v);
+}
+
+/* ---------- Zeitraum ---------- */
+function range() {
+  if (state.view === 'day') return { start: startOfDay(state.anchor), end: addDays(startOfDay(state.anchor), 1) };
+  if (state.view === 'week') { const s = mondayOf(state.anchor); return { start: s, end: addDays(s, 7) }; }
+  const y = state.anchor.getFullYear(), m = state.anchor.getMonth();
+  return { start: mondayOf(new Date(y, m, 1)), end: addDays(mondayOf(new Date(y, m + 1, 0)), 7) };
+}
+function shift(n) {
+  const a = state.anchor;
+  state.anchor = state.view === 'day' ? addDays(a, n) : state.view === 'week' ? addDays(a, 7 * n) : new Date(a.getFullYear(), a.getMonth() + n, 1);
+  navigate();
+}
+function goToday() { state.anchor = startOfDay(new Date()); navigate(); }
+function setView(v, anchor) {
+  if (anchor) state.anchor = startOfDay(anchor);
+  else if (v !== 'month' && state.view === 'month') {
+    const t = new Date();
+    if (t.getFullYear() === state.anchor.getFullYear() && t.getMonth() === state.anchor.getMonth()) state.anchor = startOfDay(t);
+  }
+  state.view = v; try { localStorage.setItem('mw-view', v); } catch { }
+  navigate();
+}
+function navigate() { render(); loadEvents(); }
+
+/* ---------- Laden ---------- */
+async function loadEvents() {
+  const { start, end } = range(), key = state.view + dayKey(start);
+  if (state.demo) { state.events = demoApply(demoEvents(start, end), start, end); render(); return; }
+  if (!state.account) return;
+  if (state.cache.has(key)) { state.events = state.cache.get(key); render(); }
+  const seq = ++state.loadSeq; document.body.classList.add('loading');
+  try {
+    const list = await graphAll(`/me/calendarView?startDateTime=${encodeURIComponent(start.toISOString())}&endDateTime=${encodeURIComponent(end.toISOString())}&$orderby=start/dateTime&$top=100&$select=id,subject,start,end,isAllDay,location,categories,type,isOrganizer`);
+    state.cache.set(key, list);
+    if (seq !== state.loadSeq) return;
+    state.events = list; render();
+  } catch (e) { if (seq === state.loadSeq) status('Kalender konnte nicht geladen werden: ' + errText(e), 'error'); }
+  finally { if (seq === state.loadSeq) document.body.classList.remove('loading'); }
+}
+async function loadTasks() {
+  const lists = await graphAll('/me/todo/lists');
+  state.lists = lists;
+  const filter = encodeURIComponent("status ne 'completed'");
+  const per = await Promise.all(lists.map(l => graphAll(`/me/todo/lists/${l.id}/tasks?$filter=${filter}&$top=100`).then(ts => ts.map(t => ({ ...t, listId: l.id, listName: l.displayName }))).catch(() => [])));
+  state.tasks = per.flat();
+  const sel = $('taskList'), def = lists.find(l => l.wellknownListName === 'defaultList') || lists[0];
+  const prev = sel.value;
+  sel.replaceChildren(...lists.map(l => h('option', { value: l.id }, l.displayName)));
+  sel.value = lists.some(l => l.id === prev) ? prev : (def ? def.id : '');
+  sel.classList.toggle('hidden', lists.length < 2);
+}
+async function loadCategories() {
+  const r = await graph('/me/outlook/masterCategories?$select=displayName,color');
+  state.categoryMap = {};
+  (r.value || []).forEach(c => { state.categoryMap[c.displayName] = OUTLOOK_COLORS[String(c.color).toLowerCase()] || null; });
+}
+async function loadSections() {
+  try { state.sections = await graphAll('/me/onenote/sections?$select=id,displayName&$expand=parentNotebook($select=displayName)'); }
+  catch { state.sections = await graphAll('/me/onenote/sections?$select=id,displayName'); }
+  const sel = $('sectionSelect'), prev = sel.value, def = sectionByName('Terminnotizen');
+  sel.replaceChildren(...state.sections.map(s => h('option', { value: s.id }, (s.parentNotebook?.displayName ? s.parentNotebook.displayName + ' › ' : '') + s.displayName)));
+  renderDiary();
+  sel.value = state.sections.some(s => s.id === prev) ? prev : (def ? def.id : sel.value);
+}
+async function refresh() {
+  if (!state.account) return;
+  status('Daten werden geladen …', 'busy'); state.cache.clear();
+  const problems = [];
+  const part = (p, label) => p.catch(e => { problems.push(label + ': ' + errText(e)); });
+  await part(loadCategories(), 'Outlook-Farben');
+  render();
+  await Promise.all([
+    loadEvents(),
+    part(loadTasks().then(render), 'Aufgaben'),
+    part(loadSections(), 'OneNote')
+  ]);
+  if (problems.length) status(problems.join(' · '), 'error');
+  else if (!$('status').classList.contains('error')) status('Aktualisiert um ' + fmtTime(new Date()) + ' Uhr.');
+}
+
+/* ---------- Kalender zeichnen ---------- */
+function buckets() {
+  const map = new Map(); const get = k => map.get(k) || (map.set(k, { events: [], tasks: [] }), map.get(k));
+  for (const e of state.events) for (const k of evDays(e)) get(k).events.push(e);
+  for (const t of state.tasks) { const d = taskDue(t); if (d) get(dayKey(d)).tasks.push(t); }
+  for (const b of map.values()) b.events.sort((a, b2) => (b2.isAllDay ? 1 : 0) - (a.isAllDay ? 1 : 0) || evStart(a) - evStart(b2));
+  return map;
+}
+function eventChip(e, compact, day) {
+  const s = evStart(e), end = evEnd(e), color = eventColor(e), hasNote = !!store.data.links[e.id];
+  const multi = evDays(e).length > 1, firstDay = dayKey(s) === day;
+  const time = e.isAllDay ? (compact ? '' : 'Ganztägig') : (multi && !firstDay ? '' : (compact ? fmtTime(s) : `${fmtTime(s)} – ${fmtTime(end)}`));
+  const tip = [e.subject, e.isAllDay ? 'Ganztägig' : `${fmtDate(s, { weekday: 'short', day: '2-digit', month: '2-digit' })} ${fmtTime(s)} – ${fmtTime(end)}`, e.location?.displayName, (e.categories || []).join(', '), hasNote ? 'OneNote-Notiz vorhanden' : ''].filter(Boolean).join('\n');
+  return h('button', {
+    class: 'ev' + (compact ? ' compact' : '') + (e.isAllDay ? ' allday' : '') + (e.id === state.selectedId ? ' selected' : ''),
+    style: color ? `--c:${color}` : null, title: tip, 'data-id': e.id,
+    onclick: ev => { ev.stopPropagation(); selectEvent(e, true); },
+    oncontextmenu: ev => { ev.preventDefault(); ev.stopPropagation(); selectEvent(e, false); openEventDialog({ event: e }); }
+  },
+    time && h('span', { class: 'ev-time' }, time),
+    h('span', { class: 'ev-title' }, e.subject || '(Ohne Titel)'),
+    !compact && e.location?.displayName && h('span', { class: 'ev-loc' }, e.location.displayName),
+    hasNote && h('span', { class: 'ev-note', 'aria-label': 'OneNote-Notiz vorhanden' }, 'N'));
+}
+function taskChip(t) {
+  return h('button', { class: 'tk', title: `Aufgabe: ${t.title}\n${t.listName || ''}`, onclick: ev => { ev.stopPropagation(); revealTask(t.id); } },
+    h('span', { class: 'tk-box' }), h('span', { class: 'tk-title' }, t.title));
+}
+function planOn(d) { $('taskDue').value = dayKey(d); $('taskTitle').focus(); status(`Neue Aufgabe für ${fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' })} – Titel eingeben.`); }
+
+const BANDS = [{ name: 'Vormittags', range: '8 – 13', until: 13 }, { name: 'Mittags', range: '13 – 15', until: 15 }, { name: 'Nachmittags', range: '15 – 18', until: 18 }, { name: 'Abends', range: '18 – 22', until: 99 }];
+function bandOf(e, day) {
+  // Ganztägige Termine und Folgetage mehrtägiger Termine stehen oben; Frühes zählt zum Vormittag, Spätes zum Abend.
+  const s = evStart(e); if (e.isAllDay || dayKey(s) !== day) return -1;
+  const hr = s.getHours() + s.getMinutes() / 60; return BANDS.findIndex(b => hr < b.until);
+}
+// Mondphase aus dem Mondalter (mittlere Lunation seit dem Neumond vom 6.1.2000) – genau genug für das Symbol.
+function moonPhaseOf(day) {
+  const age = (((new Date(day.getFullYear(), day.getMonth(), day.getDate(), 12) - Date.UTC(2000, 0, 6, 18, 14)) / 864e5) % 29.530588853 + 29.530588853) % 29.530588853;
+  const f = age / 29.530588853, lit = Math.round((1 - Math.cos(f * 2 * Math.PI)) * 50);
+  const name = f < 0.03 || f > 0.97 ? 'Neumond' : Math.abs(f - 0.5) < 0.03 ? 'Vollmond' : f < 0.5 ? 'zunehmender Mond' : 'abnehmender Mond';
+  return { f, name, lit };
+}
+// Schlichte Liniensymbole für den Tageskopf.
+function icon(svg) { const el = h('span', { class: 'da-icon' }); el.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${svg}</svg>`; return el; }
+const sunIcon = up => icon(`<path d="M3 18h18M7 18a5 5 0 0 1 10 0"/><path d="M12 9V3M${up ? '9.5 5.5 12 3l2.5 2.5' : '9.5 6.5 12 9l2.5-2.5'}"/><path d="M4.2 12.2l1.4 1.2M19.8 12.2l-1.4 1.2" />`);
+function moonIcon(f) {
+  // Beleuchteter Teil als Fläche: außen der Mondrand, innen die Schattengrenze (Ellipse); abnehmend gespiegelt.
+  const k = Math.cos(2 * Math.PI * f), rx = (Math.abs(k) * 8).toFixed(2), lit = `M12 4A8 8 0 0 1 12 20A${rx} 8 0 0 ${k > 0 ? 0 : 1} 12 4Z`;
+  return icon(`<path d="${lit}" fill="currentColor" stroke="none"${f > 0.5 ? ' transform="translate(24 0) scale(-1 1)"' : ''}/><circle cx="12" cy="12" r="8"/>`);
+}
+// Kopf der Tagesansicht: Sonnenauf- und -untergang, Mondphase, vollständiges Datum.
+function dayHeadExtras(d) {
+  const pl = store.data.prefs.place, m = moonPhaseOf(d), sun = pl ? riseSet.sun(d, pl.lat, pl.lon) : null, t = x => x ? fmtTime(x) : '–';
+  return [h('span', { class: 'day-astro' },
+    sun && h('span', { title: `Sonnenaufgang in ${pl.name}` }, sunIcon(true), t(sun.rise)),
+    sun && h('span', { title: `Sonnenuntergang in ${pl.name}` }, sunIcon(false), t(sun.set)),
+    h('span', { title: `${m.name}, ${m.lit} % beleuchtet` }, moonIcon(m.f))),
+  h('span', { class: 'day-full' }, fmtDate(d, { day: 'numeric', month: 'long', year: 'numeric' }))];
+}
+function renderWeek(host, map, single) {
+  const m = single ? startOfDay(state.anchor) : mondayOf(state.anchor), today = dayKey(new Date());
+  const days = [...Array(single ? 1 : 7)].map((_, n) => { const d = addDays(m, n), k = dayKey(d), i = (d.getDay() + 6) % 7; return { d, k, i, b: map.get(k) || { events: [], tasks: [] }, cls: (k === today ? ' today' : '') + (i > 4 ? ' weekend' : '') + (k < today ? ' past' : '') }; });
+  const grid = h('div', { class: 'week' + (single ? ' one' : '') });
+  grid.append(h('div', { class: 'w-corner' }), ...days.map(x => h('div', { class: 'day-head' + x.cls },
+    h('span', { class: 'day-name' }, h('span', { class: 'long' }, DAY_LONG[x.i]), h('span', { class: 'short' }, DAY_NAMES[x.i])), single ? dayHeadExtras(x.d) : h('span', { class: 'day-num' }, String(x.d.getDate())))));
+  const cell = (x, items, extra, band) => h('div', { class: 'w-cell' + x.cls + (extra || ''), onclick: () => openEventDialog({ date: x.d, band }), title: 'Klicken, um einen Termin oder eine Aufgabe anzulegen' }, items);
+  const top = days.map(x => [...x.b.events.filter(e => bandOf(e, x.k) === -1).map(e => eventChip(e, false, x.k)), ...x.b.tasks.map(taskChip)]);
+  if (top.some(t => t.length)) grid.append(h('div', { class: 'w-label top' }, h('span', { class: 'w-name' }, 'Ganztägig'), h('span', { class: 'w-range' }, 'Aufgaben')), ...days.map((x, i) => cell(x, top[i], ' top', -1)));
+  BANDS.forEach((band, bi) => grid.append(
+    h('div', { class: 'w-label band' + bi }, h('span', { class: 'w-name' }, band.name), h('span', { class: 'w-range' }, band.range + ' Uhr')),
+    ...days.map(x => cell(x, x.b.events.filter(e => bandOf(e, x.k) === bi).map(e => eventChip(e, false, x.k)), ' band' + bi, bi))));
+  host.replaceChildren(grid);
+}
+function renderMonth(host, map) {
+  const { start, end } = range(), weeks = Math.round((end - start) / 6048e5), month = state.anchor.getMonth(), today = dayKey(new Date());
+  const rowH = Math.max(60, (host.clientHeight - 30) / weeks), max = Math.max(1, Math.floor((rowH - 32) / 22));
+  const grid = h('div', { class: 'month', style: `grid-template-rows:auto repeat(${weeks},minmax(0,1fr))` });
+  grid.append(h('div', { class: 'm-head kw' }, 'KW'), ...DAY_NAMES.map((n, i) => h('div', { class: 'm-head' + (i > 4 ? ' weekend' : '') }, n)));
+  for (let w = 0; w < weeks; w++) {
+    const ws = addDays(start, w * 7);
+    grid.append(h('button', { class: 'm-kw', title: 'Diese Woche öffnen', onclick: () => setView('week', ws) }, String(isoWeek(ws))));
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(ws, i), k = dayKey(d), b = map.get(k) || { events: [], tasks: [] };
+      const items = [...b.events.map(e => eventChip(e, true, k)), ...b.tasks.map(taskChip)];
+      const shown = items.length > max ? items.slice(0, Math.max(0, max - 1)) : items, more = items.length - shown.length;
+      grid.append(h('div', { class: 'm-day' + (d.getMonth() !== month ? ' other' : '') + (k === today ? ' today' : '') + (i > 4 ? ' weekend' : ''), onclick: () => openEventDialog({ date: d }), title: 'Klicken, um einen Termin oder eine Aufgabe anzulegen' },
+        h('button', { class: 'm-num', title: 'Woche öffnen', onclick: ev => { ev.stopPropagation(); setView('week', d); } }, d.getDate() === 1 ? fmtDate(d, { day: 'numeric', month: 'short' }) : String(d.getDate())),
+        shown, more > 0 && h('button', { class: 'm-more', onclick: ev => { ev.stopPropagation(); setView('week', d); } }, `+ ${more} weitere`)));
+    }
+  }
+  host.replaceChildren(grid);
+}
+function render() {
+  const m = mondayOf(state.anchor), sun = addDays(m, 6);
+  document.body.dataset.view = state.view;
+  $('periodLabel').textContent = state.view === 'day' ? `${fmtDate(state.anchor, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · KW ${isoWeek(state.anchor)}` : state.view === 'week'
+    ? `${m.getMonth() === sun.getMonth() ? m.getDate() + '.' : fmtDate(m, { day: 'numeric', month: 'long' })} – ${fmtDate(sun, { day: 'numeric', month: 'long', year: 'numeric' })} · KW ${isoWeek(m)}`
+    : fmtDate(state.anchor, { month: 'long', year: 'numeric' });
+  $('viewDayBtn').setAttribute('aria-selected', state.view === 'day'); $('viewWeekBtn').setAttribute('aria-selected', state.view === 'week'); $('viewMonthBtn').setAttribute('aria-selected', state.view === 'month');
+  const map = buckets(), host = $('calendar');
+  host.dataset.view = state.view;
+  if (state.view === 'month') renderMonth(host, map); else renderWeek(host, map, state.view === 'day');
+  renderTasks(); renderFocus(); renderSelection(); renderDiary();
+  if (state.view === 'day') ensureDayCards();
+}
+
+/* ---------- Aufgaben ---------- */
+function renderTasks() {
+  const host = $('tasks'), today = startOfDay(new Date());
+  const ts = [...state.tasks].sort((a, b) => (taskDue(a) || 9e15) - (taskDue(b) || 9e15) || a.title.localeCompare(b.title, 'de'));
+  $('taskCount').textContent = ts.length ? String(ts.length) : '';
+  if (!ts.length) { host.replaceChildren(h('div', { class: 'empty' }, state.account || state.demo ? 'Keine offenen Aufgaben.' : 'Nach der Anmeldung erscheinen hier deine Aufgaben.')); return; }
+  host.replaceChildren(...ts.map(t => {
+    const due = taskDue(t), diff = due ? Math.round((due - today) / 864e5) : null;
+    const label = due == null ? '' : diff === 0 ? 'Heute' : diff === 1 ? 'Morgen' : diff === -1 ? 'Gestern' : fmtDate(due, { day: '2-digit', month: '2-digit' });
+    const cb = h('input', { type: 'checkbox', 'aria-label': `${t.title} erledigen` });
+    const row = h('label', { class: 'task', 'data-id': t.id }, cb,
+      h('span', { class: 'task-text' }, h('span', { class: 'task-title' }, t.title), state.lists.length > 1 && h('span', { class: 'task-list' }, t.listName)),
+      label && h('span', { class: 'due' + (diff < 0 ? ' overdue' : diff === 0 ? ' now' : '') }, label));
+    cb.addEventListener('change', () => completeTask(t, row, cb));
+    return row;
+  }));
+}
+function revealTask(id) {
+  const row = [...document.querySelectorAll('.task')].find(r => r.dataset.id === id); if (!row) return;
+  row.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
+}
+async function completeTask(t, row, cb) {
+  cb.disabled = true; row.classList.add('task-completed');
+  try {
+    if (!state.demo) await graph(`/me/todo/lists/${t.listId}/tasks/${t.id}`, jsonBody('PATCH', { status: 'completed' }));
+    setTimeout(() => { state.tasks = state.tasks.filter(x => x.id !== t.id); render(); }, 350);
+    status('Aufgabe erledigt.');
+  } catch (e) { cb.checked = false; cb.disabled = false; row.classList.remove('task-completed'); status('Aufgabe konnte nicht abgeschlossen werden: ' + errText(e), 'error'); }
+}
+async function addTask(ev) {
+  ev.preventDefault();
+  const title = $('taskTitle').value.trim(), listId = $('taskList').value; if (!title) return;
+  if (state.demo) { state.tasks.push({ id: 'demo' + Date.now(), title, listName: 'Aufgaben', dueDateTime: $('taskDue').value ? { dateTime: new Date($('taskDue').value + 'T12:00').toISOString().slice(0, -1), timeZone: 'UTC' } : null }); $('taskTitle').value = ''; return render(); }
+  if (!listId) return;
+  const body = { title }; if ($('taskDue').value) body.dueDateTime = { dateTime: $('taskDue').value + 'T00:00:00', timeZone: TZ };
+  $('addTaskBtn').disabled = true;
+  try {
+    const t = await graph(`/me/todo/lists/${listId}/tasks`, jsonBody('POST', body));
+    state.tasks.push({ ...t, listId, listName: state.lists.find(l => l.id === listId)?.displayName });
+    $('taskTitle').value = ''; render(); status('Aufgabe angelegt.');
+  } catch (e) { status('Aufgabe konnte nicht angelegt werden: ' + errText(e), 'error'); }
+  finally { $('addTaskBtn').disabled = false; }
+}
+
+/* ---------- Termine anlegen, ändern, löschen (direkt im Outlook-Kalender) ---------- */
+const pad2 = n => String(n).padStart(2, '0'), hhmm = d => pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+const dlg = { mode: 'event', editing: null, lastStart: null };
+const demoEdits = { added: [], removed: new Set() };
+function demoApply(list, start, end) {
+  return [...list, ...demoEdits.added.filter(e => evStart(e) < end && evEnd(e) >= start)].filter(e => !demoEdits.removed.has(e.id));
+}
+function setDlgMode(mode) {
+  dlg.mode = mode; $('eventForm').dataset.mode = mode;
+  $('modeEventBtn').setAttribute('aria-selected', mode === 'event'); $('modeTaskBtn').setAttribute('aria-selected', mode === 'task');
+  $('evSaveBtn').textContent = dlg.editing ? 'Speichern' : mode === 'task' ? 'Aufgabe anlegen' : 'Termin anlegen';
+}
+function dlgStart() { return new Date($('evStartDate').value + 'T' + ($('evStartTime').value || '00:00')); }
+function openEventDialog(o) {
+  if (!state.account && !state.demo) return status('Bitte zuerst mit Microsoft anmelden.', 'error');
+  const e = o.event || null; dlg.editing = e;
+  $('dlgTitle').textContent = e ? 'Termin bearbeiten' : 'Neu anlegen';
+  $('dlgMode').classList.toggle('hidden', !!e); $('evDeleteBtn').classList.toggle('hidden', !e);
+  const cats = Object.keys(state.categoryMap), cur = e ? (e.categories || [])[0] || '' : '';
+  if (cur && !cats.includes(cur)) cats.push(cur);
+  $('evCategory').replaceChildren(h('option', { value: '' }, 'Keine'), ...cats.map(c => h('option', { value: c }, c)));
+  $('evTaskList').replaceChildren(...state.lists.map(l => h('option', { value: l.id }, l.displayName))); $('evTaskList').value = $('taskList').value;
+  $('evTaskList').closest('label').classList.toggle('hidden', state.lists.length < 2);
+  if (e) {
+    const s = evStart(e), en = evEnd(e), lastDay = e.isAllDay && en > s ? addDays(en, -1) : en;
+    $('evSubject').value = e.subject || ''; $('evAllDay').checked = !!e.isAllDay;
+    $('evStartDate').value = dayKey(s); $('evEndDate').value = dayKey(lastDay);
+    $('evStartTime').value = e.isAllDay ? '09:00' : hhmm(s); $('evEndTime').value = e.isAllDay ? '10:00' : hhmm(en);
+    $('evLocation').value = e.location?.displayName || ''; $('evCategory').value = cur;
+  } else {
+    const [from, to] = [['09:00', '10:00'], ['13:00', '14:00'], ['15:00', '16:00'], ['18:00', '19:00']][o.band] || ['09:00', '10:00'];
+    $('evSubject').value = ''; $('evAllDay').checked = o.band === -1;
+    $('evStartDate').value = $('evEndDate').value = dayKey(o.date); $('evStartTime').value = from; $('evEndTime').value = to;
+    $('evLocation').value = ''; $('evCategory').value = '';
+  }
+  const hint = $('dlgHint'); hint.className = 'dlg-hint';
+  hint.textContent = !e ? '' : e.type === 'occurrence' || e.type === 'exception' ? 'Serientermin: Ändern und Löschen betreffen nur diesen einen Termin der Serie.'
+    : e.isOrganizer === false ? 'Diesen Termin hat jemand anderes angelegt; Änderungen sind eventuell nicht möglich.' : '';
+  setDlgMode('event'); $('eventForm').dataset.allday = $('evAllDay').checked; dlg.lastStart = dlgStart();
+  $('eventDlg').showModal(); $('evSubject').focus();
+}
+function dlgStartChanged() {
+  // Beginn verschoben: Ende um dieselbe Spanne mitnehmen.
+  const s = dlgStart(); if (isNaN(s) || !dlg.lastStart || isNaN(dlg.lastStart)) { dlg.lastStart = s; return; }
+  const end = new Date($('evEndDate').value + 'T' + ($('evEndTime').value || '00:00'));
+  if (!isNaN(end)) { const n = new Date(+end + (s - dlg.lastStart)); $('evEndDate').value = dayKey(n); $('evEndTime').value = hhmm(n); }
+  dlg.lastStart = s;
+}
+function eventBody(f, allDayZone) {
+  const old = dlg.editing, rest = old ? (old.categories || []).slice(1) : [];
+  const body = { subject: f.subject, isAllDay: f.allDay, location: { displayName: f.location }, categories: f.category ? [f.category, ...rest.filter(c => c !== f.category)] : [] };
+  if (f.allDay) {
+    body.start = { dateTime: f.sd + 'T00:00:00', timeZone: allDayZone };
+    body.end = { dateTime: dayKey(addDays(parseDay(f.ed), 1)) + 'T00:00:00', timeZone: allDayZone };
+  } else {
+    body.start = { dateTime: new Date(f.sd + 'T' + f.st).toISOString().slice(0, 19), timeZone: 'UTC' };
+    body.end = { dateTime: new Date(f.ed + 'T' + f.et).toISOString().slice(0, 19), timeZone: 'UTC' };
+  }
+  return body;
+}
+async function saveEventDialog(ev) {
+  ev.preventDefault();
+  const hint = $('dlgHint'), fail = t => { hint.textContent = t; hint.className = 'dlg-hint error'; };
+  const subject = $('evSubject').value.trim(); if (!subject) return fail('Bitte einen Titel eingeben.');
+  if (dlg.mode === 'task') {
+    $('taskTitle').value = subject; $('taskDue').value = $('evStartDate').value;
+    if ($('evTaskList').value) $('taskList').value = $('evTaskList').value;
+    $('eventDlg').close(); return addTask({ preventDefault() { } });
+  }
+  const f = { subject, allDay: $('evAllDay').checked, sd: $('evStartDate').value, ed: $('evEndDate').value || $('evStartDate').value, st: $('evStartTime').value || '09:00', et: $('evEndTime').value || '10:00', location: $('evLocation').value.trim(), category: $('evCategory').value };
+  if (!f.sd) return fail('Bitte ein Datum wählen.');
+  if (f.allDay ? f.ed < f.sd : new Date(f.ed + 'T' + f.et) <= new Date(f.sd + 'T' + f.st)) return fail('Das Ende muss nach dem Beginn liegen.');
+  const editing = dlg.editing; $('evSaveBtn').disabled = true;
+  try {
+    let saved;
+    if (state.demo) {
+      saved = { ...eventBody(f, 'UTC'), id: 'demo-neu-' + Date.now() };
+      if (editing) demoEdits.removed.add(editing.id);
+      demoEdits.added.push(saved);
+    } else {
+      const send = zone => graph(editing ? `/me/events/${encodeURIComponent(editing.id)}` : '/me/events', { ...jsonBody(editing ? 'PATCH' : 'POST', eventBody(f, zone)), scopes: WRITE_CAL });
+      try { saved = await send(TZ); }
+      catch (err) { if (f.allDay && /^400/.test(String(err.message))) saved = await send('UTC'); else throw err; }
+    }
+    state.selectedId = saved.id; state.selectedCopy = saved;
+    $('eventDlg').close(); state.cache.clear(); await loadEvents(); renderSelection();
+    status(editing ? 'Termin geändert – auch in Outlook.' : 'Termin angelegt – auch in Outlook.');
+  } catch (err) { fail('Speichern fehlgeschlagen: ' + errText(err)); }
+  finally { $('evSaveBtn').disabled = false; }
+}
+async function deleteEvent(e) {
+  if (!e || !confirm(`Termin „${e.subject || '(Ohne Titel)'}“ wirklich löschen?\n\nEr wird auch in Outlook gelöscht.`)) return;
+  try {
+    if (state.demo) demoEdits.removed.add(e.id);
+    else await graph(`/me/events/${encodeURIComponent(e.id)}`, { method: 'DELETE', scopes: WRITE_CAL });
+    if ($('eventDlg').open) $('eventDlg').close();
+    if (state.selectedId === e.id) { state.selectedId = null; state.selectedCopy = null; }
+    state.cache.clear(); await loadEvents(); renderSelection(); status('Termin gelöscht – auch in Outlook.');
+  } catch (err) { status('Termin konnte nicht gelöscht werden: ' + errText(err), 'error'); }
+}
+
+/* ---------- Wochenfokus ---------- */
+let focusTimer;
+function renderFocus() {
+  const k = weekKey(), ta = $('focus');
+  $('focusWeek').textContent = 'KW ' + isoWeek(mondayOf(state.anchor));
+  if (ta.dataset.week !== k) { ta.dataset.week = k; ta.value = store.data.focus[k] || ''; $('focusSaved').textContent = ''; }
+  $('weekPageBtn').textContent = store.data.links['week:' + k] ? 'Wochenjournal öffnen' : 'Wochenjournal in OneNote';
+}
+function focusChanged() {
+  const ta = $('focus'); clearTimeout(focusTimer);
+  focusTimer = setTimeout(() => {
+    if (ta.value.trim()) store.data.focus[ta.dataset.week] = ta.value; else { delete store.data.focus[ta.dataset.week]; try { localStorage.removeItem('mw-focus-' + ta.dataset.week); } catch { } }
+    store.save(); $('focusSaved').textContent = 'Gespeichert';
+  }, 500);
+}
+
+/* ---------- Termin und OneNote ---------- */
+function openExternal(url) {
+  if (!url) return status('Für diese Notiz ist kein OneNote-Link gespeichert.', 'error');
+  if (HOST) HOST.postMessage('open:' + url);
+  else if (/^https?:/i.test(url)) window.open(url, '_blank', 'noopener');
+  else location.href = url;
+}
+function openApp(name) {
+  if (HOST) return HOST.postMessage('app:' + name);
+  if (name === 'capacities') { location.href = 'capacities://'; return; }
+  if (name === 'outlook') window.open('https://outlook.live.com/calendar/', '_blank', 'noopener'); else location.href = 'onenote:';
+}
+const openOneNote = link => openExternal(link?.clientUrl || link?.webUrl);
+async function resolveLink(link) {
+  if (link.clientUrl || !link.pageId || !state.account) return link;
+  try { const p = await graph(`/me/onenote/pages/${link.pageId}?$select=id,links`); link.clientUrl = p.links?.oneNoteClientUrl?.href; link.webUrl = p.links?.oneNoteWebUrl?.href; store.save(); } catch { }
+  return link;
+}
+function sectionByName(name) { return state.sections.find(s => s.displayName.trim().toLowerCase() === name.toLowerCase()); }
+function backlink(params) { const u = new URL(C.dashboardUrl); Object.entries(params).forEach(([k, v]) => v && u.searchParams.set(k, v)); return u.href; }
+const selectedEvent = () => state.events.find(e => e.id === state.selectedId) || state.selectedCopy || null;
+
+async function selectEvent(e, open) {
+  state.selectedId = e.id; state.selectedCopy = e;
+  document.querySelectorAll('.ev').forEach(x => x.classList.toggle('selected', x.dataset.id === e.id));
+  renderSelection();
+  const link = store.data.links[e.id];
+  if (link && open) { await resolveLink(link); openOneNote(link); status('OneNote-Terminnotiz wird geöffnet.'); }
+}
+function renderSelection() {
+  const e = selectedEvent(), host = $('selection');
+  $('noteActions').classList.toggle('hidden', !e); $('eventActions').classList.toggle('hidden', !e);
+  if (!e) { host.className = 'selection muted'; host.textContent = 'Wähle einen Termin aus.'; return; }
+  const s = evStart(e), end = evEnd(e), link = store.data.links[e.id], color = eventColor(e);
+  const when = e.isAllDay ? fmtDate(s, { weekday: 'long', day: 'numeric', month: 'long' }) + ' · ganztägig'
+    : `${fmtDate(s, { weekday: 'long', day: 'numeric', month: 'long' })} · ${fmtTime(s)} – ${fmtTime(end)} Uhr`;
+  host.className = 'selection'; host.style.cssText = color ? `--c:${color}` : '';
+  host.replaceChildren(h('div', { class: 'sel-title' }, e.subject || '(Ohne Titel)'), h('div', { class: 'sel-meta' }, when),
+    e.location?.displayName && h('div', { class: 'sel-meta' }, e.location.displayName),
+    (e.categories || []).length > 0 && h('div', { class: 'tags' }, e.categories.map(c => h('span', { class: 'tag', style: state.categoryMap[c] ? `--c:${state.categoryMap[c]}` : null }, c))));
+  $('createPageBtn').classList.toggle('hidden', !!link); $('openPageBtn').classList.toggle('hidden', !link);
+  $('sectionSelect').closest('.field').classList.toggle('hidden', !!link);
+}
+async function createPage(sectionId, html) {
+  return graph(`/me/onenote/sections/${sectionId}/pages`, { method: 'POST', headers: { 'Content-Type': 'text/html' }, body: html });
+}
+const pageLink = p => ({ pageId: p.id, clientUrl: p.links?.oneNoteClientUrl?.href, webUrl: p.links?.oneNoteWebUrl?.href });
+async function createPageForEvent() {
+  const e = selectedEvent(); if (!e) return;
+  if (!state.account) return status('Im Demomodus werden keine OneNote-Seiten erstellt.', 'error');
+  const sectionId = $('sectionSelect').value || sectionByName('Terminnotizen')?.id;
+  if (!sectionId) return status('Kein OneNote-Abschnitt gefunden. Lege z. B. den Abschnitt „Terminnotizen“ an.', 'error');
+  const s = evStart(e), when = e.isAllDay ? fmtDate(s) + ' (ganztägig)' : s.toLocaleString('de-DE', { dateStyle: 'full', timeStyle: 'short' });
+  const html = `<!DOCTYPE html><html><head><title>${esc(e.subject)}</title><meta name="created" content="${new Date().toISOString()}" /></head><body><h1>${esc(e.subject)}</h1><p><b>Datum:</b> ${esc(when)}</p><p><b>Ort:</b> ${esc(e.location?.displayName || '')}</p><p><a href="${esc(backlink({ eventId: e.id }))}">Zurück zum Dashboard „Wilfrieds Plan“</a></p><h2>Vorbereitung</h2><p>Leitfrage:</p><p>Literatur und Materialien:</p><h2>Notizen</h2><p></p><h2>Aufgaben und Nachbereitung</h2><p></p></body></html>`;
+  $('createPageBtn').disabled = true;
+  try {
+    const link = pageLink(await createPage(sectionId, html));
+    store.data.links[e.id] = link; store.save(); render();
+    status('OneNote-Terminnotiz erstellt.'); openOneNote(link);
+  } catch (err) { status('OneNote-Seite konnte nicht erstellt werden: ' + errText(err), 'error'); }
+  finally { $('createPageBtn').disabled = false; }
+}
+async function weekPage() {
+  const k = weekKey(), existing = store.data.links['week:' + k];
+  if (existing) { await resolveLink(existing); return openOneNote(existing); }
+  const target = sectionByName('Wochenjournal');
+  if (!target) return status('Der OneNote-Abschnitt „Wochenjournal“ wurde nicht gefunden.', 'error');
+  const m = mondayOf(state.anchor), from = m, to = addDays(m, 7);
+  const title = `Wochenjournal – KW ${isoWeek(m)} (${fmtDate(m)} – ${fmtDate(addDays(m, 6))})`;
+  const inWeek = state.events.filter(e => evStart(e) < to && evEnd(e) >= from);
+  const items = inWeek.map(e => `<li>${esc(e.subject)} – ${esc(e.isAllDay ? fmtDate(evStart(e), { weekday: 'short', day: '2-digit', month: '2-digit' }) + ', ganztägig' : evStart(e).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</li>`).join('');
+  const focus = esc($('focus').value).replace(/\n/g, '<br />');
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title></head><body><h1>${esc(title)}</h1><p><a href="${esc(backlink({ week: k }))}">Zurück zum Dashboard „Wilfrieds Plan“</a></p><h2>Wochenfokus</h2><p>${focus}</p><h2>Termine</h2><ul>${items || '<li></li>'}</ul><h2>Gedanken und Beobachtungen</h2><p></p><h2>Wochenrückblick</h2><p></p></body></html>`;
+  $('weekPageBtn').disabled = true;
+  try {
+    const link = pageLink(await createPage(target.id, html));
+    store.data.links['week:' + k] = link; store.save(); renderFocus();
+    status('Wochenjournal erstellt.'); openOneNote(link);
+  } catch (e) { status('Wochenjournal konnte nicht erstellt werden: ' + errText(e), 'error'); }
+  finally { $('weekPageBtn').disabled = false; }
+}
+
+/* ---------- Tagesseite: Tagebuch, Seelenkalender, Tageshoroskop ---------- */
+function diarySection() {
+  const n = s => (s || '').trim().toLowerCase(), S = state.sections, nb = s => n(s.parentNotebook?.displayName);
+  return S.find(s => n(s.displayName) === 'tagebuch' && nb(s).includes('persönlich'))
+    || S.find(s => n(s.displayName).includes('tagebuch') && nb(s).includes('persönlich'))
+    || S.find(s => /^persönlich(es)? tagebuch$/.test(n(s.displayName)))
+    || S.find(s => n(s.displayName) === 'tagebuch') || S.find(s => n(s.displayName).includes('tagebuch'));
+}
+function renderDiary() {
+  const has = store.data.links['diary:' + dayKey(state.anchor)], sec = diarySection();
+  $('diaryDay').textContent = fmtDate(state.anchor, { weekday: 'short', day: '2-digit', month: '2-digit' });
+  $('diaryBtn').textContent = has ? 'Tagebuch öffnen' : 'Tagebuch-Seite anlegen';
+  $('diaryBtn').disabled = !state.account;
+  $('diaryTarget').textContent = 'OneNote · ' + (sec ? (sec.parentNotebook?.displayName ? sec.parentNotebook.displayName + ' › ' : '') + sec.displayName : 'Persönlich › Tagebuch');
+}
+async function diaryPage() {
+  const d = state.anchor, k = 'diary:' + dayKey(d), existing = store.data.links[k];
+  if (existing) { await resolveLink(existing); return openOneNote(existing); }
+  const sec = diarySection();
+  if (!sec) return status('Der OneNote-Abschnitt „Tagebuch“ (Notizbuch „Persönlich“) wurde nicht gefunden.', 'error');
+  const isToday = dayKey(d) === dayKey(new Date()), created = isToday ? new Date() : new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
+  const title = fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const sky = isToday ? (state.sky || await loadSky()) : null;
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body>${riseSetHtml(d)}${sky ? skyHtml(sky) : ''}<p></p></body></html>`;
+  $('diaryBtn').disabled = true;
+  try {
+    const link = pageLink(await createPage(sec.id, html));
+    store.data.links[k] = link; store.save(); renderDiary();
+    status('Tagebuch-Seite angelegt.'); openOneNote(link);
+  } catch (e) { status('Tagebuch-Seite konnte nicht angelegt werden: ' + errText(e), 'error'); }
+  finally { renderDiary(); }
+}
+
+function todayCache(key) { try { const c = JSON.parse(localStorage.getItem(key) || 'null'); return c && c.day === dayKey(new Date()) ? c : null; } catch { return null; } }
+function remember(key, data) { try { localStorage.setItem(key, JSON.stringify({ ...data, day: dayKey(new Date()) })); } catch { } }
+let dayCardsFor = null;
+function ensureDayCards() { const t = dayKey(new Date()); if (dayCardsFor === t) return; dayCardsFor = t; if (store.remote) { loadSeelen(); loadAstro(); } loadSky(); }   // Seelenkalender und Astro-Uhr gibt es nur mit dem Desktop-Programm
+
+async function loadSeelen() {
+  const host = $('seelen'), c = todayCache('mw-seelen2');
+  if (c) { state.seelen = c; return renderSeelen(); }
+  host.className = 'seelen muted'; host.textContent = 'Wochenspruch wird geladen …';
+  try {
+    const r = await fetch('/api/seelenkalender', { headers: { 'X-MeineWoche': '1' } });
+    if (!r.ok || !r.headers.get('X-Week')) throw new Error('nicht erreichbar');
+    const week = r.headers.get('X-Week'), doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    const clean = t => t.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    const tr = doc.querySelector(`a[name="${week}"]`).closest('tr'), p = tr.nextElementSibling.querySelector('p');
+    p.querySelectorAll('br').forEach(b => b.replaceWith('|#|'));
+    state.seelen = {
+      week, title: clean(tr.cells[0].querySelector('h4').textContent).replace(/^_\s*/, '').replace(/^[A-Z]\s+(?=\S)/, ''),
+      dates: tr.cells[1] ? clean(tr.cells[1].textContent).replace(/\.-/, '. – ').replace(/\.(?=[A-Za-zÄÖÜ])/, '. ') : '',
+      lines: p.textContent.split('|#|').map(clean).filter(Boolean)
+    };
+    if (!state.seelen.lines.length) throw new Error('leer');
+    remember('mw-seelen2', state.seelen); renderSeelen();
+  } catch {
+    state.seelen = null; dayCardsFor = null; host.className = 'seelen muted';
+    host.textContent = store.remote ? 'Der Wochenspruch konnte nicht geladen werden.' : 'Der Wochenspruch ist nur im Desktop-Fenster verfügbar.';
+  }
+}
+function renderSeelen() {
+  const s = state.seelen, host = $('seelen'); if (!s) return;
+  $('seelenWeek').textContent = s.week + '. Woche';
+  host.className = 'seelen';
+  host.replaceChildren(h('div', { class: 'seelen-meta' }, [s.title, s.dates].filter(Boolean).join(' · ')),
+    h('div', { class: 'verse' }, s.lines.map(l => h('div', {}, l))),
+    h('button', { class: 'source', onclick: () => openExternal('https://www.anthroposophie.net/seelenkalender.php') }, 'Rudolf Steiner · anthroposophie.net'));
+}
+
+// Astro-Uhr: Abbild der Astro-Clock aus „Planetary Hours“ (läuft als eigenes Programm), jede Minute aufgefrischt.
+let clockUrl = null, clockTimer = null;
+async function loadAstro() {
+  const host = $('astro'), msg = (text, btn, fn) => { host.className = 'astro muted'; host.replaceChildren(h('p', {}, text), btn && h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: fn }, btn))); $('clockTime').textContent = ''; };
+  clearTimeout(clockTimer);
+  if (!store.remote) return msg('Die Astro-Uhr ist nur im Desktop-Fenster verfügbar.');
+  try {
+    const r = await fetch('/api/astrouhr', { headers: { 'X-MeineWoche': '1' }, cache: 'no-store' });
+    if (r.ok) {
+      const url = URL.createObjectURL(await r.blob());
+      let img = host.querySelector('img');
+      if (!img) { img = h('img', { class: 'clock', alt: 'Astro-Uhr: aktueller Stand der Planeten' }); host.className = 'astro'; host.replaceChildren(img); }
+      img.src = url; if (clockUrl) URL.revokeObjectURL(clockUrl); clockUrl = url;
+      $('clockTime').textContent = fmtTime(new Date()) + ' Uhr';
+    } else if (r.headers.get('X-Reason') === 'notrunning') {
+      msg('„Planetary Hours“ läuft gerade nicht.', 'Planetary Hours starten', () => { if (HOST) HOST.postMessage('app:planetaryhours'); msg('Wird gestartet …'); clockTimer = setTimeout(loadAstro, 5000); });
+    } else msg('Die Astro-Clock von „Planetary Hours“ ist nicht geöffnet.', 'Erneut versuchen', loadAstro);
+  } catch { msg('Die Astro-Uhr konnte nicht geladen werden.', 'Erneut versuchen', loadAstro); }
+  clockTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadAstro(); else dayCardsFor = null; }, 60000);
+}
+
+/* ---------- Sternenstand (astro.com) ---------- */
+const SIGN_CODES = ['ari', 'tau', 'gem', 'can', 'leo', 'vir', 'lib', 'sco', 'sag', 'cap', 'aqu', 'pis'];
+const SIGN_NAMES = ['Widder', 'Stier', 'Zwillinge', 'Krebs', 'Löwe', 'Jungfrau', 'Waage', 'Skorpion', 'Schütze', 'Steinbock', 'Wassermann', 'Fische'];
+const SIGN_GLYPHS = ['♈', '♉', '♊', '♋', '♌', '♍', '♎', '♏', '♐', '♑', '♒', '♓'];
+const PLANETS = { su: ['☉', 'Sonne'], mo: ['☽', 'Mond'], me: ['☿', 'Merkur'], ve: ['♀', 'Venus'], ma: ['♂', 'Mars'], ju: ['♃', 'Jupiter'], sa: ['♄', 'Saturn'], ur: ['♅', 'Uranus'], ne: ['♆', 'Neptun'], pl: ['♇', 'Pluto'], tn: ['☊', 'Mondknoten'], ch: ['⚷', 'Chiron'] };
+const glyph = (g, title) => h('span', { class: 'gl', title }, g + '\uFE0E');
+let skyTimer = null;
+async function loadSky() {
+  const host = $('sky'); clearTimeout(skyTimer);
+  skyTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadSky(); else dayCardsFor = null; }, 20 * 6e4);
+  if (!store.remote) { const b = skyCalc(new Date()); state.sky = b; renderSky(b); return b; }   // Handy/Web: selbst berechnet
+  try {
+    const r = await fetch('/api/planeten', { headers: { 'X-MeineWoche': '1' }, cache: 'no-store' });
+    if (!r.ok) throw new Error('nicht erreichbar');
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/html'), bodies = {};
+    doc.querySelectorAll('tr').forEach(tr => {
+      const sym = tr.querySelectorAll('i[class^="sym-"]'); if (sym.length < 2 || tr.cells.length < 5) return;
+      const key = sym[0].className.slice(4), sign = SIGN_CODES.indexOf(sym[1].className.slice(4, 7)), min = tr.cells[4].textContent;
+      if (!PLANETS[key] || sign < 0) return;
+      const deg = parseInt(tr.cells[2].textContent, 10);
+      bodies[key] = { key, sign, deg, lon: sign * 30 + deg + (parseInt(min, 10) || 0) / 60, retro: /r\s*$/.test(min.trim()) };
+    });
+    if (!bodies.su || !bodies.mo) throw new Error('unerwartetes Format');
+    state.sky = bodies; renderSky(bodies); return bodies;
+  } catch { if (!host.querySelector('.sky-row')) { host.className = 'sky muted'; host.textContent = 'Der Sternenstand konnte nicht geladen werden.'; } }
+}
+// Ohne Desktop-Fenster (Handy, Web) werden die Stände selbst berechnet: Bahnelemente und Störungsglieder nach
+// Paul Schlyter („Computing planetary positions“), geozentrisch, Tierkreis des Tages. Ohne Mondknoten und Chiron.
+const skyCalc = (() => {
+  const R = Math.PI / 180, sin = x => Math.sin(x * R), cos = x => Math.cos(x * R), norm = x => ((x % 360) + 360) % 360;
+  // Je Körper: Knoten N, Neigung i, Perihel-Argument w, Halbachse a, Exzentrizität e, mittlere Anomalie M – [Wert, Änderung je Tag]
+  const EL = {
+    su: [[0, 0], [0, 0], [282.9404, 4.70935e-5], [1, 0], [0.016709, -1.151e-9], [356.0470, 0.9856002585]],
+    mo: [[125.1228, -0.0529538083], [5.1454, 0], [318.0634, 0.1643573223], [60.2666, 0], [0.054900, 0], [115.3654, 13.0649929509]],
+    me: [[48.3313, 3.24587e-5], [7.0047, 5.00e-8], [29.1241, 1.01444e-5], [0.387098, 0], [0.205635, 5.59e-10], [168.6562, 4.0923344368]],
+    ve: [[76.6799, 2.46590e-5], [3.3946, 2.75e-8], [54.8910, 1.38374e-5], [0.723330, 0], [0.006773, -1.302e-9], [48.0052, 1.6021302244]],
+    ma: [[49.5574, 2.11081e-5], [1.8497, -1.78e-8], [286.5016, 2.92961e-5], [1.523688, 0], [0.093405, 2.516e-9], [18.6021, 0.5240207766]],
+    ju: [[100.4542, 2.76854e-5], [1.3030, -1.557e-7], [273.8777, 1.64505e-5], [5.20256, 0], [0.048498, 4.469e-9], [19.8950, 0.0830853001]],
+    sa: [[113.6634, 2.38980e-5], [2.4886, -1.081e-7], [339.3939, 2.97661e-5], [9.55475, 0], [0.055546, -9.499e-9], [316.9670, 0.0334442282]],
+    ur: [[74.0005, 1.3978e-5], [0.7733, 1.9e-8], [96.6612, 3.0565e-5], [19.18171, -1.55e-8], [0.047318, 7.45e-9], [142.5905, 0.011725806]],
+    ne: [[131.7806, 3.0173e-5], [1.7700, -2.55e-7], [272.8461, -6.027e-6], [30.05826, 3.313e-8], [0.008606, 2.15e-9], [260.2471, 0.005995147]]
+  };
+  const el = (k, d) => { const [N, i, w, a, e, M] = EL[k].map(v => v[0] + v[1] * d); return { N, i, w, a, e, M: norm(M) }; };
+  function orbit(o) {                                                        // Kepler-Bahn → ekliptikale Länge, Breite, Abstand
+    let E = o.M + o.e / R * sin(o.M) * (1 + o.e * cos(o.M));
+    for (let n = 0; n < 8; n++) E -= (E - o.e / R * sin(E) - o.M) / (1 - o.e * cos(E));
+    const xv = o.a * (cos(E) - o.e), yv = o.a * Math.sqrt(1 - o.e * o.e) * sin(E), r = Math.hypot(xv, yv), u = Math.atan2(yv, xv) / R + o.w;
+    const x = r * (cos(o.N) * cos(u) - sin(o.N) * sin(u) * cos(o.i)), y = r * (sin(o.N) * cos(u) + cos(o.N) * sin(u) * cos(o.i)), z = r * sin(u) * sin(o.i);
+    return { lon: norm(Math.atan2(y, x) / R), lat: Math.atan2(z, Math.hypot(x, y)) / R, r };
+  }
+  function lons(date) {
+    const d = date.valueOf() / 864e5 + 2440587.5 - 2451543.5;                // Tage seit 31.12.1999, 0 Uhr UT
+    const S = el('su', d), sun = orbit(S), xs = sun.r * cos(sun.lon), ys = sun.r * sin(sun.lon), out = { su: sun.lon };
+    const geo = (lon, lat, r) => norm(Math.atan2(r * sin(lon) * cos(lat) + ys, r * cos(lon) * cos(lat) + xs) / R);
+    const Mo = el('mo', d), Ms = S.M, Mm = Mo.M, Lm = Mm + Mo.w + Mo.N, D = Lm - (Ms + S.w), F = Lm - Mo.N;
+    out.mo = norm(orbit(Mo).lon - 1.274 * sin(Mm - 2 * D) + 0.658 * sin(2 * D) - 0.186 * sin(Ms) - 0.059 * sin(2 * Mm - 2 * D) - 0.057 * sin(Mm - 2 * D + Ms)
+      + 0.053 * sin(Mm + 2 * D) + 0.046 * sin(2 * D - Ms) + 0.041 * sin(Mm - Ms) - 0.035 * sin(D) - 0.031 * sin(Mm + Ms) - 0.015 * sin(2 * F - 2 * D) + 0.011 * sin(Mm - 4 * D));
+    const Mj = el('ju', d).M, Mt = el('sa', d).M, Mu = el('ur', d).M;        // gegenseitige Störungen von Jupiter, Saturn, Uranus
+    const pert = {
+      ju: -0.332 * sin(2 * Mj - 5 * Mt - 67.6) - 0.056 * sin(2 * Mj - 2 * Mt + 21) + 0.042 * sin(3 * Mj - 5 * Mt + 21) - 0.036 * sin(Mj - 2 * Mt) + 0.022 * cos(Mj - Mt) + 0.023 * sin(2 * Mj - 3 * Mt + 52) - 0.016 * sin(Mj - 5 * Mt - 69),
+      sa: 0.812 * sin(2 * Mj - 5 * Mt - 67.6) - 0.229 * cos(2 * Mj - 4 * Mt - 2) + 0.119 * sin(Mj - 2 * Mt - 3) + 0.046 * sin(2 * Mj - 6 * Mt - 69) + 0.014 * sin(Mj - 3 * Mt + 32),
+      ur: 0.040 * sin(Mt - 2 * Mu + 6) + 0.035 * sin(Mt - 3 * Mu + 33) - 0.015 * sin(Mj - Mu + 20)
+    };
+    for (const k of ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne']) { const p = orbit(el(k, d)); out[k] = geo(p.lon + (pert[k] || 0), p.lat, p.r); }
+    const P = 238.95 + 0.003968789 * d, Sp = 50.03 + 0.033459652 * d;        // Pluto: Näherungsreihe, gültig etwa 1800–2100
+    const pl = 238.9508 + 0.00400703 * d - 19.799 * sin(P) + 19.848 * cos(P) + 0.897 * sin(2 * P) - 4.956 * cos(2 * P) + 0.610 * sin(3 * P) + 1.211 * cos(3 * P)
+      - 0.341 * sin(4 * P) - 0.190 * cos(4 * P) + 0.128 * sin(5 * P) - 0.034 * cos(5 * P) - 0.038 * sin(6 * P) + 0.031 * cos(6 * P) + 0.020 * sin(Sp - P) - 0.010 * cos(Sp - P);
+    const pb = -3.9082 - 5.453 * sin(P) - 14.975 * cos(P) + 3.527 * sin(2 * P) + 1.673 * cos(2 * P) - 1.051 * sin(3 * P) + 0.328 * cos(3 * P)
+      + 0.179 * sin(4 * P) - 0.292 * cos(4 * P) + 0.019 * sin(5 * P) + 0.100 * cos(5 * P) - 0.031 * sin(6 * P) - 0.026 * cos(6 * P) + 0.011 * cos(Sp - P);
+    out.pl = geo(pl, pb, 40.72 + 6.68 * sin(P) + 6.90 * cos(P) - 1.18 * sin(2 * P) - 0.03 * cos(2 * P) + 0.15 * sin(3 * P) - 0.14 * cos(3 * P));
+    return out;
+  }
+  return date => {
+    const a = lons(date), b = lons(new Date(date.valueOf() + 36e5)), bodies = {};
+    for (const key of Object.keys(a)) {
+      const lon = a[key], sign = Math.floor(lon / 30);
+      bodies[key] = { key, sign, deg: Math.floor(lon - sign * 30), lon, retro: key !== 'su' && key !== 'mo' && ((b[key] - lon + 540) % 360) - 180 < 0 };
+    }
+    return bodies;
+  };
+})();
+function renderSky(b) {
+  const asc = Math.max(0, SIGN_NAMES.findIndex(n => n.toLowerCase() === String(C.ascendant || 'Skorpion').toLowerCase()));
+  const house = p => ((p.sign - asc + 12) % 12) + 1;                       // Häuser als ganze Zeichen ab dem Aszendenten
+  const pos = p => [h('b', {}, p.deg + '°'), ' ', glyph(SIGN_GLYPHS[p.sign], SIGN_NAMES[p.sign])];
+  const elong = (b.mo.lon - b.su.lon + 360) % 360, lit = Math.round((1 - Math.cos(elong * Math.PI / 180)) * 50);
+  const phase = elong < 8 || elong > 352 ? 'Neumond' : Math.abs(elong - 180) < 8 ? 'Vollmond' : elong < 180 ? 'zunehmend' : 'abnehmend';
+  const moonIcon = ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][Math.round(elong / 45) % 8];
+  const row = (p, extra) => h('div', { class: 'sky-row' }, glyph(PLANETS[p.key][0], PLANETS[p.key][1]),
+    h('span', { class: 'sky-pos' }, pos(p), ' ', h('span', { class: 'sky-sign' }, SIGN_NAMES[p.sign])),
+    h('span', { class: 'sky-house', title: `${house(p)}. Haus vom Aszendenten ${SIGN_NAMES[asc]} aus` }, house(p) + '. Haus'), extra);
+  const ruler = p => p && h('span', { class: 'sky-ruler', title: `${PLANETS[p.key][1]} in ${SIGN_NAMES[p.sign]}, ${house(p)}. Haus${p.retro ? ', rückläufig' : ''}` }, glyph(PLANETS[p.key][0]), ' ', pos(p), p.retro && h('span', { class: 'rx' }, '℞'), h('span', { class: 'sky-h' }, ' · ' + house(p) + '.'));
+  const rulers = { 0: ['ma'], 1: ['ve'], 2: ['me'], 3: ['mo'], 4: ['su'], 5: ['me'], 6: ['ve'], 7: ['ma', 'pl'], 8: ['ju'], 9: ['sa'], 10: ['sa', 'ur'], 11: ['ju', 'ne'] }[asc];
+  const retro = ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl', 'ch'].map(k => b[k]).filter(p => p && p.retro);
+  const host = $('sky'); host.className = 'sky';
+  host.replaceChildren(
+    row(b.su),
+    row(b.mo, h('span', { class: 'sky-moon', title: `Mond ${phase}, ${lit} % beleuchtet` }, moonIcon + ' ' + phase + ' · ' + lit + ' %')),
+    h('div', { class: 'sky-row' }, h('span', { class: 'gl ac', title: 'Dein Aszendent' }, 'AC'),
+      h('span', { class: 'sky-pos' }, glyph(SIGN_GLYPHS[asc], SIGN_NAMES[asc]), ' ', h('span', { class: 'sky-sign' }, SIGN_NAMES[asc])),
+      h('span', { class: 'sky-rulers', title: 'Herrscher des Aszendenten' }, rulers.map(k => ruler(b[k])))),
+    h('div', { class: 'sky-retro' }, h('span', { class: 'rx big', title: 'Rückläufig' }, '℞'),
+      retro.length ? retro.map(p => h('span', { class: 'chip', title: `${PLANETS[p.key][1]} rückläufig in ${SIGN_NAMES[p.sign]}, ${house(p)}. Haus` }, glyph(PLANETS[p.key][0]), ' ', pos(p))) : h('span', { class: 'muted small' }, 'kein Planet rückläufig')));
+  $('skyTime').textContent = fmtTime(new Date()) + ' Uhr';
+}
+
+/* ---------- Auf- und Untergang von Sonne und Mond (Formeln nach SunCalc von V. Agafonkin, BSD-Lizenz) ---------- */
+const riseSet = (() => {
+  const rad = Math.PI / 180, dayMs = 864e5, J1970 = 2440588, J2000 = 2451545, e = rad * 23.4397, J0 = 0.0009;
+  const toDays = d => d.valueOf() / dayMs - 0.5 + J1970 - J2000, fromJulian = j => new Date((j + 0.5 - J1970) * dayMs);
+  const ra = (l, b) => Math.atan2(Math.sin(l) * Math.cos(e) - Math.tan(b) * Math.sin(e), Math.cos(l));
+  const dec = (l, b) => Math.asin(Math.sin(b) * Math.cos(e) + Math.cos(b) * Math.sin(e) * Math.sin(l));
+  const alt = (H, phi, d) => Math.asin(Math.sin(phi) * Math.sin(d) + Math.cos(phi) * Math.cos(d) * Math.cos(H));
+  const sidereal = (d, lw) => rad * (280.16 + 360.9856235 * d) - lw;
+  function sun(day, lat, lng) {
+    const lw = rad * -lng, phi = rad * lat, d = toDays(new Date(day.getFullYear(), day.getMonth(), day.getDate(), 12));
+    const n = Math.round(d - J0 - lw / (2 * Math.PI)), ds = J0 + lw / (2 * Math.PI) + n, M = rad * (357.5291 + 0.98560028 * ds);
+    const Lz = M + rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M)) + rad * 102.9372 + Math.PI, dc = dec(Lz, 0);
+    const transit = x => J2000 + x + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * Lz), noon = transit(ds);
+    const cosH = (Math.sin(-0.833 * rad) - Math.sin(phi) * Math.sin(dc)) / (Math.cos(phi) * Math.cos(dc));
+    if (Math.abs(cosH) > 1) return { rise: null, set: null };
+    const set = transit(J0 + (Math.acos(cosH) + lw) / (2 * Math.PI) + n);
+    return { rise: fromJulian(noon - (set - noon)), set: fromJulian(set) };
+  }
+  function moonAlt(date, lat, lng) {
+    const lw = rad * -lng, phi = rad * lat, d = toDays(date);
+    const Lm = rad * (218.316 + 13.176396 * d), M = rad * (134.963 + 13.064993 * d), F = rad * (93.272 + 13.229350 * d);
+    const l = Lm + rad * 6.289 * Math.sin(M), b = rad * 5.128 * Math.sin(F), H = sidereal(d, lw) - ra(l, b);
+    let h = alt(H, phi, dec(l, b)); const hr = Math.max(h, 0);
+    return h + 0.0002967 / Math.tan(hr + 0.00312536 / (hr + 0.08901179));
+  }
+  function moon(day, lat, lng) {
+    const t = new Date(day.getFullYear(), day.getMonth(), day.getDate()), at = hrs => new Date(t.valueOf() + hrs * 36e5), hc = 0.133 * rad;
+    let h0 = moonAlt(t, lat, lng) - hc, rise = null, set = null;
+    for (let i = 1; i <= 24; i += 2) {
+      const h1 = moonAlt(at(i), lat, lng) - hc, h2 = moonAlt(at(i + 1), lat, lng) - hc;
+      const a = (h0 + h2) / 2 - h1, b = (h2 - h0) / 2, xe = -b / (2 * a), ye = (a * xe + b) * xe + h1, disc = b * b - 4 * a * h1;
+      let roots = 0, x1 = 0, x2 = 0;
+      if (disc >= 0) { const dx = Math.sqrt(disc) / (Math.abs(a) * 2); x1 = xe - dx; x2 = xe + dx; if (Math.abs(x1) <= 1) roots++; if (Math.abs(x2) <= 1) roots++; if (x1 < -1) x1 = x2; }
+      if (roots === 1) { if (h0 < 0) rise = i + x1; else set = i + x1; }
+      else if (roots === 2) { rise = i + (ye < 0 ? x2 : x1); set = i + (ye < 0 ? x1 : x2); }
+      if (rise != null && set != null) break;
+      h0 = h2;
+    }
+    return { rise: rise != null ? at(rise) : null, set: set != null ? at(set) : null };
+  }
+  return { sun, moon };
+})();
+function riseSetHtml(day) {
+  const pl = store.data.prefs.place; if (!pl) return '';
+  const s = riseSet.sun(day, pl.lat, pl.lon), m = riseSet.moon(day, pl.lat, pl.lon), t = x => x ? fmtTime(x) : '–';
+  return `<p><b>Sonne</b> Aufgang ${t(s.rise)} · Untergang ${t(s.set)}<br /><b>Mond</b> Aufgang ${t(m.rise)} · Untergang ${t(m.set)}<br /><span style="color:#777777;font-size:9pt">${esc(pl.name)}</span></p>`;
+}
+// Sternenstand als Text für die Tagebuch-Seite (gleiche Angaben wie in der Karte).
+function skyHtml(b) {
+  const asc = Math.max(0, SIGN_NAMES.findIndex(n => n.toLowerCase() === String(C.ascendant || 'Skorpion').toLowerCase()));
+  const house = p => ((p.sign - asc + 12) % 12) + 1, pos = p => `${p.deg}° ${SIGN_NAMES[p.sign]}`;
+  const elong = (b.mo.lon - b.su.lon + 360) % 360, lit = Math.round((1 - Math.cos(elong * Math.PI / 180)) * 50);
+  const phase = elong < 8 || elong > 352 ? 'Neumond' : Math.abs(elong - 180) < 8 ? 'Vollmond' : elong < 180 ? 'zunehmend' : 'abnehmend';
+  const rulers = { 0: ['ma'], 1: ['ve'], 2: ['me'], 3: ['mo'], 4: ['su'], 5: ['me'], 6: ['ve'], 7: ['ma', 'pl'], 8: ['ju'], 9: ['sa'], 10: ['sa', 'ur'], 11: ['ju', 'ne'] }[asc];
+  const retro = ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl', 'ch'].map(k => b[k]).filter(p => p && p.retro);
+  const lines = [
+    `<b>Sonne</b> ${pos(b.su)} · ${house(b.su)}. Haus`,
+    `<b>Mond</b> ${pos(b.mo)} · ${house(b.mo)}. Haus · ${phase}, ${lit} %`,
+    `<b>AC</b> ${SIGN_NAMES[asc]} · ` + rulers.map(k => b[k]).filter(Boolean).map(p => `${PLANETS[p.key][1]} ${pos(p)}${p.retro ? ' R' : ''} (${house(p)}. Haus)`).join(' · '),
+    `<b>Rückläufig</b> ` + (retro.length ? retro.map(p => `${PLANETS[p.key][1]} ${pos(p)}`).join(' · ') : 'kein Planet')
+  ];
+  return `<p>${lines.join('<br />')}</p>`;
+}
+
+/* ---------- Wetter (Open-Meteo) ---------- */
+function wmo(c) {
+  return c === 0 ? ['☀️', 'Klar'] : c <= 2 ? ['🌤️', 'Heiter'] : c === 3 ? ['☁️', 'Bedeckt'] : c <= 48 ? ['🌫️', 'Nebel'] : c <= 57 ? ['🌦️', 'Nieselregen'] : c <= 67 ? ['🌧️', 'Regen']
+    : c <= 77 ? ['🌨️', 'Schnee'] : c <= 82 ? ['🌦️', 'Regenschauer'] : c <= 86 ? ['🌨️', 'Schneeschauer'] : ['⛈️', 'Gewitter'];
+}
+let weatherTimer = null;
+async function loadWeather() {
+  const el = $('weather'), pl = store.data.prefs.place; clearTimeout(weatherTimer);
+  if (!pl) { el.replaceChildren('Wetter: Ort wählen'); el.title = 'Klicken, um den Ort für das Wetter festzulegen'; return; }
+  weatherTimer = setTimeout(loadWeather, 30 * 6e4);
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${pl.lat}&longitude=${pl.lon}&current=temperature_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`);
+    if (!r.ok) throw new Error('nicht erreichbar');
+    const j = await r.json(), [icon, text] = wmo(j.current.weather_code), d = j.daily;
+    el.replaceChildren(h('span', { class: 'wx-icon' }, icon), h('b', {}, Math.round(j.current.temperature_2m) + '°'),
+      h('span', { class: 'wx-range' }, `${Math.round(d.temperature_2m_min[0])}° / ${Math.round(d.temperature_2m_max[0])}°`), h('span', { class: 'wx-place' }, pl.name));
+    el.title = `${text} in ${pl.name}\nHeute ${Math.round(d.temperature_2m_min[0])}° bis ${Math.round(d.temperature_2m_max[0])}° · Regenrisiko ${d.precipitation_probability_max[0] ?? '–'} % · Wind ${Math.round(j.current.wind_speed_10m)} km/h\nKlicken, um den Ort zu ändern`;
+  } catch { el.replaceChildren('Wetter nicht verfügbar'); el.title = 'Klicken, um den Ort zu ändern'; }
+}
+async function chooseWeatherPlace() {
+  const q = prompt('Ort für die Wetteranzeige:', store.data.prefs.place?.name || '');
+  if (!q || !q.trim()) return;
+  try {
+    const j = await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q.trim())}&count=1&language=de`)).json(), g = j.results && j.results[0];
+    if (!g) return status(`Der Ort „${q.trim()}“ wurde nicht gefunden.`, 'error');
+    store.data.prefs.place = { name: g.name, lat: g.latitude, lon: g.longitude }; store.save(); loadWeather();
+  } catch { status('Die Ortssuche ist gerade nicht erreichbar.', 'error'); }
+}
+
+/* ---------- Demo ---------- */
+function demoEvents(start, end) {
+  const out = [], utc = d => ({ dateTime: d.toISOString().slice(0, -1), timeZone: 'UTC' });
+  const mk = (d, hh, mm, dur, subject, cat, loc) => { const s = new Date(d); s.setHours(hh, mm); out.push({ id: `demo-${dayKey(d)}-${hh}${mm}`, subject, start: utc(s), end: utc(new Date(+s + dur * 6e4)), location: { displayName: loc || '' }, categories: cat ? [cat] : [] }); };
+  for (let d = new Date(start); d < end; d = addDays(d, 1)) {
+    const wd = (d.getDay() + 6) % 7, wk = isoWeek(d);
+    if (wd === 0) mk(d, 9, 0, 45, 'Wochenplanung', 'Planung');
+    if (wd === 1) { mk(d, 10, 15, 90, 'Seminar Bildungsphilosophie', 'Seminar', 'Raum 2.14'); mk(d, 14, 0, 60, 'Sprechstunde', null, 'Büro'); }
+    if (wd === 2 && wk % 2) mk(d, 16, 0, 120, 'Kolloquium', 'Vortrag', 'Hörsaal B');
+    if (wd === 3) { mk(d, 8, 30, 90, 'Vorlesung', 'Seminar', 'Hörsaal A'); mk(d, 11, 0, 30, 'Abstimmung Projekt', 'Planung'); mk(d, 13, 0, 60, 'Mittag mit Kolleg:innen'); mk(d, 15, 0, 90, 'Schreibzeit', 'Schreiben'); }
+    if (wd === 4 && wk % 3 === 0) mk(d, 14, 0, 90, 'Vortrag vorbereiten', 'Vortrag');
+    if (wd === 5 && wk % 4 === 0) out.push({ id: 'demo-ad-' + dayKey(d), subject: 'Tagung', isAllDay: true, start: { dateTime: dayKey(d) + 'T00:00:00', timeZone: 'UTC' }, end: { dateTime: dayKey(addDays(d, 2)) + 'T00:00:00', timeZone: 'UTC' }, location: { displayName: 'Berlin' }, categories: ['Vortrag'] });
+  }
+  return out;
+}
+function demo() {
+  state.demo = true; state.cache.clear();
+  state.categoryMap = { Seminar: '#0078d7', Vortrag: '#8764b8', Planung: '#038387', Schreiben: '#ca5010' };
+  const due = n => ({ dateTime: addDays(startOfDay(new Date()), n).toISOString().slice(0, -1), timeZone: 'UTC' });
+  state.lists = [{ id: 'demo', displayName: 'Aufgaben' }];
+  state.tasks = [{ id: 'd1', title: 'Literatur sichten', dueDateTime: due(0) }, { id: 'd2', title: 'Folien überarbeiten', dueDateTime: due(2) }, { id: 'd3', title: 'Gutachten abschicken', dueDateTime: due(-1) }, { id: 'd4', title: 'Reisekosten einreichen', dueDateTime: due(9) }, { id: 'd5', title: 'Lektüreliste ergänzen' }].map(t => ({ ...t, listId: 'demo', listName: 'Aufgaben' }));
+  $('addTaskBtn').disabled = false;
+  navigate(); status('Demomodus – es werden keine Kontodaten verwendet.');
+}
+
+/* ---------- Rücksprung aus OneNote (…?eventId=… oder …?week=…) ---------- */
+window.mwActivate = async p => {
+  try {
+    if (p.week) { state.anchor = parseDay(p.week); state.view = 'week'; navigate(); }
+    if (p.eventId && state.account) {
+      const e = await graph(`/me/events/${encodeURIComponent(p.eventId)}?$select=id,subject,start,end,isAllDay,location,categories,type,isOrganizer`);
+      state.anchor = startOfDay(evStart(e)); render(); await loadEvents(); selectEvent(e, false);
+    }
+  } catch (e) { status('Der Termin aus OneNote wurde nicht gefunden.', 'error'); }
+};
+async function handDeepLinkToWindow(p) {
+  // Im Browser geöffnet, während das Desktop-Fenster läuft: dorthin übergeben.
+  if (HOST || !store.remote) return false;
+  try {
+    const r = await fetch('/api/activate', { method: 'POST', headers: { 'X-MeineWoche': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
+    if (!r.ok) return false;
+    document.body.replaceChildren(h('div', { class: 'handoff' }, h('h1', {}, 'Wilfrieds Plan'), h('p', {}, 'Im Fenster „Wilfrieds Plan“ geöffnet. Dieser Tab kann geschlossen werden.')));
+    window.close(); // Ein frisch von OneNote geöffneter Tab darf sich selbst schließen.
+    return true;
+  } catch { return false; }
+}
+
+/* ---------- Start ---------- */
+function bind() {
+  $('loginBtn').onclick = login; $('refreshBtn').onclick = refresh; $('demoBtn').onclick = demo;
+  $('prevBtn').onclick = () => shift(-1); $('nextBtn').onclick = () => shift(1); $('todayBtn').onclick = goToday;
+  $('viewDayBtn').onclick = () => setView('day'); $('diaryBtn').onclick = diaryPage;
+  $('weather').onclick = chooseWeatherPlace;
+  $('astroOpenBtn').onclick = () => openExternal('https://upastrology.com/de/dashboard');
+  $('viewWeekBtn').onclick = () => setView('week'); $('viewMonthBtn').onclick = () => setView('month');
+  $('taskForm').addEventListener('submit', addTask);
+  $('eventForm').addEventListener('submit', saveEventDialog);
+  $('evCancelBtn').onclick = () => $('eventDlg').close();
+  $('evDeleteBtn').onclick = () => deleteEvent(dlg.editing);
+  $('modeEventBtn').onclick = () => setDlgMode('event'); $('modeTaskBtn').onclick = () => setDlgMode('task');
+  $('evAllDay').onchange = () => { $('eventForm').dataset.allday = $('evAllDay').checked; };
+  $('evStartDate').onchange = dlgStartChanged; $('evStartTime').onchange = dlgStartChanged;
+  $('editEventBtn').onclick = () => { const e = selectedEvent(); if (e) openEventDialog({ event: e }); };
+  $('deleteEventBtn').onclick = () => deleteEvent(selectedEvent());
+  $('createPageBtn').onclick = createPageForEvent; $('weekPageBtn').onclick = weekPage;
+  $('openPageBtn').onclick = async () => { const l = store.data.links[state.selectedId]; if (l) { await resolveLink(l); openOneNote(l); } };
+  $('focus').addEventListener('input', focusChanged);
+  $('openOutlookBtn').onclick = () => openApp('outlook'); $('openOneNoteBtn').onclick = () => openApp('onenote'); $('openCapacitiesBtn').onclick = () => openApp('capacities');
+  $('status').onclick = () => status('');
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || $('eventDlg').open || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    const k = e.key.toLowerCase();
+    if (e.key === 'ArrowLeft') shift(-1); else if (e.key === 'ArrowRight') shift(1);
+    else if (k === 'h') goToday(); else if (k === 't') setView('day'); else if (k === 'w') setView('week'); else if (k === 'm') setView('month');
+    else return;
+    e.preventDefault();
+  });
+  let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (state.view === 'month') render(); }, 120); });
+  window.addEventListener('focus', () => { if (state.account && Date.now() - lastRefresh > 15 * 6e4) { lastRefresh = Date.now(); refresh(); } });
+  // Tageswechsel: „Heute“-Markierung aktuell halten
+  setInterval(() => { if (dayKey(new Date()) !== shownDay) { shownDay = dayKey(new Date()); render(); } }, 6e4);
+}
+let lastRefresh = Date.now(), shownDay = dayKey(new Date());
+
+async function init() {
+  bind();
+  await store.init();
+  document.body.classList.toggle('web', !store.remote);   // ohne Desktop-Programm (Handy, Web): Astro-Uhr und Seelenkalender ausblenden
+  loadWeather();
+  const q = new URLSearchParams(location.search), deep = { eventId: q.get('eventId'), week: q.get('week') };
+  if ((deep.eventId || deep.week) && await handDeepLinkToWindow(deep)) return;
+  if (deep.week) { state.anchor = parseDay(deep.week); state.view = 'week'; }
+  render();
+  if (!C || !C.clientId || C.clientId.includes('HIER-')) return status('Zuerst in config.js die Client-ID eintragen.', 'error');
+  if (!window.msal) return status('Die Microsoft-Anmeldebibliothek konnte nicht geladen werden (keine Internetverbindung?).', 'error');
+  msalApp = new msal.PublicClientApplication({ auth: { clientId: C.clientId, authority: 'https://login.microsoftonline.com/consumers', redirectUri: C.redirectUri }, cache: { cacheLocation: 'localStorage' } });
+  if (MOBILE) { try { await msalApp.handleRedirectPromise(); } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); } }
+  const cached = msalApp.getAllAccounts();
+  if (cached.length) { state.account = cached[0]; setSignedIn(true); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); }
+  else status('Bitte mit Microsoft anmelden.', 'busy');
+}
+init();

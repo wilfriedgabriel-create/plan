@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Wilfrieds Plan</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-64.png">
+<link rel="stylesheet" href="styles.css">
+<script src="https://alcdn.msauth.net/browser/2.35.0/js/msal-browser.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <h1>Wilfrieds Plan</h1>
+      <p id="periodLabel" class="period">&nbsp;</p>
+    </div>
+
+    <div class="nav" role="group" aria-label="Zeitraum wechseln">
+      <button id="prevBtn" class="icon-btn" title="Zurück (←)" aria-label="Zurück">‹</button>
+      <button id="todayBtn" class="ghost" title="Heute (H)">Heute</button>
+      <button id="nextBtn" class="icon-btn" title="Weiter (→)" aria-label="Weiter">›</button>
+    </div>
+
+    <div class="segmented" role="tablist" aria-label="Ansicht">
+      <button id="viewDayBtn" role="tab" aria-selected="true" title="Tagesansicht (T)">Tag</button>
+      <button id="viewWeekBtn" role="tab" aria-selected="false" title="Wochenansicht (W)">Woche</button>
+      <button id="viewMonthBtn" role="tab" aria-selected="false" title="Monatsansicht (M)">Monat</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <button id="weather" class="weather" title="Wetter"></button>
+
+    <div class="actions">
+      <button id="demoBtn" class="ghost">Demo</button>
+      <button id="refreshBtn" class="icon-btn" title="Aktualisieren (F5)" aria-label="Aktualisieren" disabled>↻</button>
+      <button id="loginBtn" class="primary">Mit Microsoft anmelden</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="left">
+      <section class="card astro-card">
+        <div class="card-head">
+          <h2>Astro-Uhr</h2>
+          <span id="clockTime" class="count"></span>
+        </div>
+        <div id="astro" class="astro muted"></div>
+        <button id="astroOpenBtn" class="source" title="Dein UpAstrology-Dashboard im Browser öffnen">UpAstrology – Tageshoroskop und Transite ↗</button>
+      </section>
+      <section class="card sky-card">
+        <div class="card-head"><h2>Sternenstand</h2><span id="skyTime" class="count"></span></div>
+        <div id="sky" class="sky muted"></div>
+      </section>
+      <section class="card seelen-card">
+        <div class="card-head"><h2>Seelenkalender</h2><span id="seelenWeek" class="count"></span></div>
+        <div id="seelen" class="seelen muted"></div>
+      </section>
+    </aside>
+
+    <section class="card calendar-card" aria-label="Kalender">
+      <div id="calendar" class="calendar"></div>
+    </section>
+
+    <aside class="side">
+      <div class="apps" role="group" aria-label="Programme öffnen">
+        <button id="openOutlookBtn" class="app-btn" title="Outlook öffnen"><span class="app-dot outlook">O</span>Outlook</button>
+        <button id="openOneNoteBtn" class="app-btn" title="OneNote öffnen"><span class="app-dot onenote">N</span>OneNote</button>
+        <button id="openCapacitiesBtn" class="app-btn" title="Capacities öffnen"><span class="app-dot capacities">C</span>Capacities</button>
+      </div>
+      <section class="card tasks-card">
+        <div class="card-head">
+          <h2>Aufgaben</h2>
+          <span id="taskCount" class="count"></span>
+        </div>
+        <form id="taskForm" class="task-entry" autocomplete="off">
+          <div class="task-entry-row">
+            <input id="taskTitle" placeholder="Neue Aufgabe …" aria-label="Neue Aufgabe">
+            <button id="addTaskBtn" class="primary add-btn" type="submit" title="Aufgabe hinzufügen (Enter)" aria-label="Aufgabe hinzufügen" disabled>+</button>
+          </div>
+          <div class="task-entry-row">
+            <input id="taskDue" type="date" aria-label="Fällig am" title="Fällig am">
+            <select id="taskList" aria-label="Aufgabenliste" title="Aufgabenliste" class="hidden"></select>
+          </div>
+        </form>
+        <div id="tasks" class="tasks"></div>
+      </section>
+
+      <section class="card diary-card">
+        <div class="card-head"><h2>Tagebuch</h2><span id="diaryDay" class="count"></span></div>
+        <p id="diaryTarget" class="muted small">OneNote · Persönlich › Tagebuch</p>
+        <div class="row"><button id="diaryBtn" class="primary" disabled>Tagebuch-Seite anlegen</button></div>
+      </section>
+
+      <section class="card onenote-card">
+        <div class="card-head"><h2>Termin und OneNote</h2></div>
+        <div id="selection" class="selection muted">Wähle einen Termin aus.</div>
+        <div id="eventActions" class="row hidden">
+          <button id="editEventBtn" class="ghost">Bearbeiten</button>
+          <button id="deleteEventBtn" class="ghost danger-text">Löschen</button>
+        </div>
+        <div id="noteActions" class="hidden">
+          <label class="field">Abschnitt für neue Notizen
+            <select id="sectionSelect"></select>
+          </label>
+          <div class="row">
+            <button id="createPageBtn" class="primary">Terminnotiz erstellen</button>
+            <button id="openPageBtn" class="primary hidden">In OneNote öffnen</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card focus-card">
+        <div class="card-head">
+          <h2>Wochenfokus</h2>
+          <span id="focusWeek" class="count"></span>
+        </div>
+        <textarea id="focus" rows="4" placeholder="Drei Schwerpunkte dieser Woche …"></textarea>
+        <div class="row">
+          <span id="focusSaved" class="muted small"></span>
+          <span class="spacer"></span>
+          <button id="weekPageBtn" class="ghost" disabled>Wochenjournal in OneNote</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+</div>
+<dialog id="eventDlg" class="dlg">
+  <form id="eventForm" method="dialog" autocomplete="off">
+    <div class="dlg-head">
+      <h2 id="dlgTitle">Neu anlegen</h2>
+      <div class="segmented" id="dlgMode">
+        <button type="button" id="modeEventBtn" aria-selected="true">Termin</button>
+        <button type="button" id="modeTaskBtn" aria-selected="false">Aufgabe</button>
+      </div>
+    </div>
+    <input id="evSubject" placeholder="Titel" aria-label="Titel" required>
+    <div class="dlg-grid">
+      <label>Am<input id="evStartDate" type="date" required></label>
+      <label class="ev-only ev-time">Von<input id="evStartTime" type="time" step="300"></label>
+      <label class="ev-only">Bis zum<input id="evEndDate" type="date"></label>
+      <label class="ev-only ev-time">Bis<input id="evEndTime" type="time" step="300"></label>
+    </div>
+    <label class="check ev-only"><input id="evAllDay" type="checkbox"> Ganztägig</label>
+    <label class="ev-only">Ort<input id="evLocation"></label>
+    <label class="ev-only">Kategorie<select id="evCategory"></select></label>
+    <label class="task-only">Aufgabenliste<select id="evTaskList"></select></label>
+    <p id="dlgHint" class="dlg-hint"></p>
+    <div class="dlg-actions">
+      <button type="button" id="evDeleteBtn" class="ghost danger-text hidden">Löschen</button>
+      <span class="spacer"></span>
+      <button type="button" id="evCancelBtn" class="ghost">Abbrechen</button>
+      <button type="submit" id="evSaveBtn" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

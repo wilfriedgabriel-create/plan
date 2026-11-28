@@ -1,0 +1,10 @@
+# Persönliche Daten (Notiz-Zuordnungen, Wochenfokus, Wetter-Ort)
+daten/
+
+# Frühere Fassungen und abgelöste Skripte
+archiv/
+
+# Erzeugnisse von desktop/build.ps1
+desktop/*.exe
+desktop/*.dll
+desktop/*.ico
