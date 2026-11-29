@@ -565,7 +565,9 @@ async function createPageForEvent() {
   const sectionId = $('sectionSelect').value || sectionByName('Terminnotizen')?.id;
   if (!sectionId) return status('Kein OneNote-Abschnitt gefunden. Lege z. B. den Abschnitt „Terminnotizen“ an.', 'error');
   const s = evStart(e), when = e.isAllDay ? fmtDate(s) + ' (ganztägig)' : s.toLocaleString('de-DE', { dateStyle: 'full', timeStyle: 'short' });
-  const html = `<!DOCTYPE html><html><head><title>${esc(e.subject)}</title><meta name="created" content="${new Date().toISOString()}" /></head><body><h1>${esc(e.subject)}</h1><p><b>Datum:</b> ${esc(when)}</p><p><b>Ort:</b> ${esc(e.location?.displayName || '')}</p><p><a href="${esc(backlink({ eventId: e.id }))}">Zurück zum Dashboard „Wilfrieds Plan“</a></p><h2>Vorbereitung</h2><p>Leitfrage:</p><p>Literatur und Materialien:</p><h2>Notizen</h2><p></p><h2>Aufgaben und Nachbereitung</h2><p></p></body></html>`;
+  // Seitentitel in OneNote: „Betreff - Datum“, z. B. „EW 2 - 29.11.2026“.
+  const title = `${e.subject || '(Ohne Titel)'} - ${s.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}`;
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${new Date().toISOString()}" /></head><body><h1>${esc(e.subject)}</h1><p><b>Datum:</b> ${esc(when)}</p><p><b>Ort:</b> ${esc(e.location?.displayName || '')}</p><p><a href="${esc(backlink({ eventId: e.id }))}">Zurück zum Dashboard „Wilfrieds Plan“</a></p><h2>Vorbereitung</h2><p>Leitfrage:</p><p>Literatur und Materialien:</p><h2>Notizen</h2><p></p><h2>Aufgaben und Nachbereitung</h2><p></p></body></html>`;
   $('createPageBtn').disabled = true;
   try {
     const link = pageLink(await createPage(sectionId, html));
