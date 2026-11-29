@@ -841,16 +841,19 @@ function riseSetHtml(day) {
 // Sternenstand als Text für die Tagebuch-Seite (gleiche Angaben wie in der Karte).
 function skyHtml(b) {
   const asc = Math.max(0, SIGN_NAMES.findIndex(n => n.toLowerCase() === String(C.ascendant || 'Skorpion').toLowerCase()));
-  const house = p => ((p.sign - asc + 12) % 12) + 1, pos = p => `${p.deg}° ${SIGN_NAMES[p.sign]}`;
+  // Symbole wie in der Karte; die Schriftangabe hält sie in OneNote einfarbig (sonst erscheinen sie als bunte Emoji).
+  const sym = g => `<span style="font-family:'Segoe UI Symbol'">${g}︎</span>`, pg = p => sym(PLANETS[p.key][0]);
+  const house = p => ((p.sign - asc + 12) % 12) + 1, pos = p => `<b>${p.deg}°</b> ${sym(SIGN_GLYPHS[p.sign])}`;
   const elong = (b.mo.lon - b.su.lon + 360) % 360, lit = Math.round((1 - Math.cos(elong * Math.PI / 180)) * 50);
   const phase = elong < 8 || elong > 352 ? 'Neumond' : Math.abs(elong - 180) < 8 ? 'Vollmond' : elong < 180 ? 'zunehmend' : 'abnehmend';
+  const moonIcon = ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][Math.round(elong / 45) % 8];
   const rulers = { 0: ['ma'], 1: ['ve'], 2: ['me'], 3: ['mo'], 4: ['su'], 5: ['me'], 6: ['ve'], 7: ['ma', 'pl'], 8: ['ju'], 9: ['sa'], 10: ['sa', 'ur'], 11: ['ju', 'ne'] }[asc];
   const retro = ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl', 'ch'].map(k => b[k]).filter(p => p && p.retro);
   const lines = [
-    `<b>Sonne</b> ${pos(b.su)} · ${house(b.su)}. Haus`,
-    `<b>Mond</b> ${pos(b.mo)} · ${house(b.mo)}. Haus · ${phase}, ${lit} %`,
-    `<b>AC</b> ${SIGN_NAMES[asc]} · ` + rulers.map(k => b[k]).filter(Boolean).map(p => `${PLANETS[p.key][1]} ${pos(p)}${p.retro ? ' R' : ''} (${house(p)}. Haus)`).join(' · '),
-    `<b>Rückläufig</b> ` + (retro.length ? retro.map(p => `${PLANETS[p.key][1]} ${pos(p)}`).join(' · ') : 'kein Planet')
+    `${pg(b.su)} ${pos(b.su)} ${SIGN_NAMES[b.su.sign]} · ${house(b.su)}. Haus`,
+    `${pg(b.mo)} ${pos(b.mo)} ${SIGN_NAMES[b.mo.sign]} · ${house(b.mo)}. Haus · ${moonIcon} ${phase}, ${lit} %`,
+    `<b>AC</b> ${sym(SIGN_GLYPHS[asc])} ${SIGN_NAMES[asc]} · ` + rulers.map(k => b[k]).filter(Boolean).map(p => `${pg(p)} ${pos(p)}${p.retro ? ' ℞' : ''} (${house(p)}. Haus)`).join(' · '),
+    `<b>℞</b> ` + (retro.length ? retro.map(p => `${pg(p)} ${pos(p)}`).join(' · ') : 'kein Planet rückläufig')
   ];
   return `<p>${lines.join('<br />')}</p>`;
 }
