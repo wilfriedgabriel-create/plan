@@ -677,25 +677,51 @@ function renderSeelen() {
     h('button', { class: 'source', onclick: () => openExternal('https://www.anthroposophie.net/seelenkalender.php') }, 'Rudolf Steiner · anthroposophie.net'));
 }
 
-// Astro-Uhr: Abbild der Astro-Clock aus „Planetary Hours“ (läuft als eigenes Programm), jede Minute aufgefrischt.
-let clockUrl = null, clockTimer = null;
-async function loadAstro() {
-  const host = $('astro'), msg = (text, btn, fn) => { host.className = 'astro muted'; host.replaceChildren(h('p', {}, text), btn && h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: fn }, btn))); $('clockTime').textContent = ''; };
-  clearTimeout(clockTimer);
-  if (!store.remote) return msg('Die Astro-Uhr ist nur im Desktop-Fenster verfügbar.');
-  try {
-    const r = await fetch('/api/astrouhr', { headers: { 'X-MeineWoche': '1' }, cache: 'no-store' });
-    if (r.ok) {
-      const url = URL.createObjectURL(await r.blob());
-      let img = host.querySelector('img');
-      if (!img) { img = h('img', { class: 'clock', alt: 'Astro-Uhr: aktueller Stand der Planeten' }); host.className = 'astro'; host.replaceChildren(img); }
-      img.src = url; if (clockUrl) URL.revokeObjectURL(clockUrl); clockUrl = url;
-      $('clockTime').textContent = fmtTime(new Date()) + ' Uhr';
-    } else if (r.headers.get('X-Reason') === 'notrunning') {
-      msg('„Planetary Hours“ läuft gerade nicht.', 'Planetary Hours starten', () => { if (HOST) HOST.postMessage('app:planetaryhours'); msg('Wird gestartet …'); clockTimer = setTimeout(loadAstro, 5000); });
-    } else msg('Die Astro-Clock von „Planetary Hours“ ist nicht geöffnet.', 'Erneut versuchen', loadAstro);
-  } catch { msg('Die Astro-Uhr konnte nicht geladen werden.', 'Erneut versuchen', loadAstro); }
+// Astro-Uhr: eigene Zeichnung des Horoskops des Augenblicks (chartSvg), jede Minute aufgefrischt.
+let clockTimer = null;
+function loadAstro() {
+  const host = $('astro'), pl = store.data.prefs.place, box = h('div'); clearTimeout(clockTimer);
+  box.innerHTML = chartSvg(new Date(), pl); host.className = 'astro';
+  host.replaceChildren(box.firstChild, h('p', { class: 'small chart-note' }, pl ? 'Aszendent und Häuser für ' + pl.name : 'Für Aszendent und Häuser oben beim Wetter einen Ort wählen.'));
+  $('clockTime').textContent = fmtTime(new Date()) + ' Uhr';
   clockTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadAstro(); else dayCardsFor = null; }, 60000);
+}
+// Horoskop des Augenblicks – Tierkreis, Planeten und Aspekte, dazu Aszendent, MC und gleich große Häuser
+// für den Wetter-Ort (Aszendent links). Ohne Ort steht 0° Widder links, Achsen und Häuser entfallen.
+function chartSvg(now, pl) {
+  const R = Math.PI / 180, norm = x => ((x % 360) + 360) % 360, b = Object.assign({}, state.sky, skyCalc(now));
+  let asc = 0, mc = 0;
+  if (pl) {
+    const d = now.valueOf() / 864e5 - 10957.5, eps = (23.4393 - 3.563e-7 * d) * R, ram = norm(280.46061837 + 360.98564736629 * d + pl.lon) * R;   // Sternzeit am Ort
+    asc = norm(Math.atan2(Math.cos(ram), -(Math.sin(ram) * Math.cos(eps) + Math.tan(pl.lat * R) * Math.sin(eps))) / R);
+    mc = norm(Math.atan2(Math.sin(ram), Math.cos(ram) * Math.cos(eps)) / R);
+  }
+  const pt = (lon, r) => { const a = (180 + lon - asc) * R; return [(160 + r * Math.cos(a)).toFixed(1), (160 - r * Math.sin(a)).toFixed(1)]; };
+  const seg = (p, q, cls) => `<line class="${cls}" x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}"/>`, line = (lon, r1, r2, cls) => seg(pt(lon, r1), pt(lon, r2), cls);
+  const text = (lon, r, cls, s, title) => { const p = pt(lon, r); return `<text class="${cls}" x="${p[0]}" y="${p[1]}">${title ? `<title>${title}</title>` : ''}${s}</text>`; };
+  let s = '<circle class="c-ring" cx="160" cy="160" r="140"/><circle class="c-inner" cx="160" cy="160" r="118"/>';
+  for (let i = 0; i < 12; i++) s += line(i * 30, 118, 140, 'c-line') + text(i * 30 + 15, 129, 'c-sign e' + i % 4, SIGN_GLYPHS[i] + '︎', SIGN_NAMES[i]);
+  for (let g = 0; g < 360; g += 5) if (g % 30) s += line(g, 118, g % 10 ? 115.5 : 113.5, 'c-tick');
+  if (pl) {
+    for (let i = 0; i < 12; i++) s += line(asc + i * 30, 58, 118, i % 6 ? 'c-house' : 'c-axis') + text(asc + i * 30 + 15, 66, 'c-hnum', i + 1);
+    s += line(mc, 58, 118, 'c-axis') + line(mc + 180, 58, 118, 'c-axis') + text(asc, 151, 'c-ax', 'AC', 'Aszendent ' + Math.floor(asc % 30) + '° ' + SIGN_NAMES[Math.floor(asc / 30)])
+      + text(mc, 151, 'c-ax', 'MC', 'Himmelsmitte ' + Math.floor(mc % 30) + '° ' + SIGN_NAMES[Math.floor(mc / 30)]);
+  }
+  const main = ['su', 'mo', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'];                       // Aspekte: Opposition, Quadrat (rot), Trigon, Sextil (blau)
+  main.forEach((k, i) => main.slice(i + 1).forEach(j => {
+    const d = Math.abs(((b[k].lon - b[j].lon + 540) % 360) - 180), a = [[180, 6, 'hard'], [90, 6, 'hard'], [120, 6, 'soft'], [60, 4, 'soft']].find(x => Math.abs(d - x[0]) <= x[1]);
+    if (a) s += seg(pt(b[k].lon, 58), pt(b[j].lon, 58), 'c-asp ' + a[2]);
+  }));
+  s += '<circle class="c-line" cx="160" cy="160" r="58"/>';
+  const ps = Object.keys(PLANETS).filter(k => b[k]).map(k => ({ p: b[k], at: b[k].lon })).sort((x, y) => x.at - y.at);
+  for (let n = 0; n < 80; n++) ps.forEach((x, i) => {                                             // eng stehende Planeten auseinanderrücken
+    const y = ps[(i + 1) % ps.length], gap = ((y.at - x.at + 540) % 360) - 180; if (y !== x && gap < 12) { x.at -= (12 - gap) / 2; y.at += (12 - gap) / 2; }
+  });
+  for (const { p, at } of ps) {
+    const name = PLANETS[p.key][1] + ' ' + p.deg + '° ' + SIGN_NAMES[p.sign] + (p.retro ? ', rückläufig' : '');
+    s += line(p.lon, 118, 112, 'c-mark') + seg(pt(p.lon, 112), pt(at, 108), 'c-mark') + text(at, 99, 'c-pl', PLANETS[p.key][0] + '︎', name) + text(at, 82, 'c-deg' + (p.retro ? ' rx' : ''), p.deg + '°' + (p.retro ? 'r' : ''));
+  }
+  return `<svg class="chart" viewBox="0 0 320 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Horoskop des Augenblicks">${s}</svg>`;
 }
 
 /* ---------- Sternenstand (astro.com) ---------- */
