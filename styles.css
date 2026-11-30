@@ -262,6 +262,16 @@ button.danger-text:hover:not(:disabled){background:var(--danger-soft);border-col
 /* ---------- Ohne Desktop-Programm (Handy, Web) ---------- */
 body.web .astro-card,body.web .seelen-card{display:none}
 
+/* ---------- Handy: nur die Tagesansicht als Liste, ohne Zeitleiste und Ansichtswahl ---------- */
+body.phone .topbar .segmented{display:none}
+body.phone .calendar-card{min-height:0}
+.phone-day{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;padding:12px}
+.phone-sun{display:flex;padding:0 2px 4px}
+.phone-sun .day-astro{margin-left:0}
+.phone-day .ev{padding:9px 12px}.phone-day .ev-title{font-size:15px}.phone-day .ev-time{font-size:13px}
+.phone-day .tk{padding:8px 10px;font-size:14px}
+.phone-add{align-self:flex-start;margin-top:4px}
+
 /* ---------- Schmale Fenster ---------- */
 @media (max-width:1200px){.layout{grid-template-columns:minmax(0,1fr) 300px}}
 @media (max-width:1200px){body[data-view="day"] .layout{grid-template-columns:minmax(230px,280px) minmax(0,1fr) 300px}}

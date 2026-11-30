@@ -318,6 +318,16 @@ function renderWeek(host, map, single) {
     ...days.map(x => cell(x, x.b.events.filter(e => bandOf(e, x.k) === bi).map(e => eventChip(e, false, x.k)), ' band' + bi, bi))));
   host.replaceChildren(grid);
 }
+// Handy: nur der Tag als einfache Liste – Sonnenzeiten, dann Ganztägiges und Aufgaben, dann die Termine mit Uhrzeit (ohne Zeitleiste).
+function renderPhoneDay(host, map) {
+  const d = startOfDay(state.anchor), k = dayKey(d), b = map.get(k) || { events: [], tasks: [] };
+  const top = b.events.filter(e => bandOf(e, k) === -1), timed = b.events.filter(e => bandOf(e, k) !== -1);
+  const items = [...top.map(e => eventChip(e, false, k)), ...b.tasks.map(taskChip), ...timed.map(e => eventChip(e, false, k))];
+  host.replaceChildren(h('div', { class: 'phone-day' },
+    h('div', { class: 'phone-sun' }, dayHeadExtras(d)[0]),
+    items.length ? items : h('div', { class: 'empty' }, state.account || state.demo ? 'Keine Termine und Aufgaben an diesem Tag.' : 'Nach der Anmeldung erscheinen hier deine Termine.'),
+    h('button', { class: 'ghost phone-add', onclick: () => openEventDialog({ date: d }) }, '+ Termin oder Aufgabe')));
+}
 function renderMonth(host, map) {
   const { start, end } = range(), weeks = Math.round((end - start) / 6048e5), month = state.anchor.getMonth(), today = dayKey(new Date());
   const rowH = Math.max(60, (host.clientHeight - 30) / weeks), max = Math.max(1, Math.floor((rowH - 32) / 22));
@@ -338,6 +348,7 @@ function renderMonth(host, map) {
   host.replaceChildren(grid);
 }
 function render() {
+  if (MOBILE) state.view = 'day';                                           // auf dem Handy gibt es nur die Tagesansicht
   const m = mondayOf(state.anchor), sun = addDays(m, 6);
   document.body.dataset.view = state.view;
   $('periodLabel').textContent = state.view === 'day' ? `${fmtDate(state.anchor, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · KW ${isoWeek(state.anchor)}` : state.view === 'week'
@@ -346,7 +357,7 @@ function render() {
   $('viewDayBtn').setAttribute('aria-selected', state.view === 'day'); $('viewWeekBtn').setAttribute('aria-selected', state.view === 'week'); $('viewMonthBtn').setAttribute('aria-selected', state.view === 'month');
   const map = buckets(), host = $('calendar');
   host.dataset.view = state.view;
-  if (state.view === 'month') renderMonth(host, map); else renderWeek(host, map, state.view === 'day');
+  if (MOBILE) renderPhoneDay(host, map); else if (state.view === 'month') renderMonth(host, map); else renderWeek(host, map, state.view === 'day');
   renderTasks(); renderFocus(); renderSelection(); renderDiary();
   if (state.view === 'day') ensureDayCards();
 }
@@ -977,6 +988,7 @@ async function init() {
   bind();
   await store.init();
   document.body.classList.toggle('web', !store.remote);   // ohne Desktop-Programm (Handy, Web): Astro-Uhr und Seelenkalender ausblenden
+  document.body.classList.toggle('phone', MOBILE);        // Handy: nur Tagesansicht als Liste
   loadWeather();
   const q = new URLSearchParams(location.search), deep = { eventId: q.get('eventId'), week: q.get('week') };
   if ((deep.eventId || deep.week) && await handDeepLinkToWindow(deep)) return;
