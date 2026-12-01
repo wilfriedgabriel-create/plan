@@ -584,8 +584,28 @@ async function createPageForEvent() {
     const link = pageLink(await createPage(sectionId, html));
     store.data.links[e.id] = link; store.save(); render();
     status('OneNote-Terminnotiz erstellt.'); openOneNote(link);
+    status('OneNote-Terminnotiz erstellt. ' + await linkInOutlook(e, link));
   } catch (err) { status('OneNote-Seite konnte nicht erstellt werden: ' + errText(err), 'error'); }
   finally { $('createPageBtn').disabled = false; }
+}
+// Trägt den Web-Link der OneNote-Seite in den Beschreibungstext des Outlook-Termins ein,
+// damit die Notiz auch von Outlook aus erreichbar ist. Gibt einen kurzen Hinweistext zurück.
+async function linkInOutlook(e, link) {
+  try {
+    if (!link.webUrl) return 'Kein Web-Link vorhanden – in Outlook nicht verknüpft.';
+    const path = `/me/events/${encodeURIComponent(e.id)}`;
+    const ev = await graph(path + '?$select=id,body,attendees');
+    // Bei Terminen mit Teilnehmern nichts eintragen: Alle Eingeladenen sähen sonst den Link.
+    if ((ev.attendees || []).length) return 'Termin hat Teilnehmer – Link nicht in Outlook eingetragen.';
+    const old = ev.body?.content || '';
+    if (old.includes(link.webUrl) || old.includes(esc(link.webUrl))) return 'Link steht bereits im Outlook-Termin.';
+    const line = `<p><a href="${esc(link.webUrl)}">OneNote-Notiz öffnen</a></p>`;
+    const html = ev.body?.contentType === 'html' ? old : (old.trim() ? `<p>${esc(old).replace(/\r?\n/g, '<br />')}</p>` : '');
+    const i = html.toLowerCase().lastIndexOf('</body>');
+    const content = i >= 0 ? html.slice(0, i) + line + html.slice(i) : html + line;
+    await graph(path, { ...jsonBody('PATCH', { body: { contentType: 'html', content } }), scopes: WRITE_CAL });
+    return 'Link im Outlook-Termin eingetragen.';
+  } catch (err) { return 'Link konnte nicht in den Outlook-Termin eingetragen werden: ' + errText(err); }
 }
 async function weekPage() {
   const k = weekKey(), existing = store.data.links['week:' + k];
