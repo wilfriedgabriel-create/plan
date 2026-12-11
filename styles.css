@@ -199,6 +199,21 @@ body[data-view="day"] .onenote-card:has(.selection.muted){display:none}
 .da-icon{display:inline-flex;color:var(--ink-2)}
 .day-full{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-size:16px;font-weight:600;padding:5px 14px;border-radius:999px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .day-head.today .day-full{background:var(--accent);color:var(--accent-ink)}
+/* Himmelsereignisse in Symbolsprache: Mondphasen, Zeichenwechsel, Stillstände, Aspekte */
+.day-head{flex-wrap:wrap;row-gap:2px}
+.day-sky{flex:1 0 100%;min-width:0;display:flex;flex-wrap:wrap;gap:1px 9px;font-family:"Segoe UI Symbol","Noto Sans Symbols 2",sans-serif;font-size:12.5px;line-height:1.4;color:var(--ink-2);font-weight:400}
+.ae{display:inline-flex;align-items:baseline;gap:5px;white-space:nowrap;cursor:help}
+.ae-g{color:var(--ink);letter-spacing:.02em}
+.ae-phase .ae-g{color:#94731a}.ae-aspect .ae-g{color:var(--accent-strong)}
+.ae.rx .ae-g,.ae.ecl .ae-g{color:#b3261e}
+.ae.major .ae-g{font-weight:700}
+.ae-t{font-size:12px;font-variant-numeric:tabular-nums;color:var(--ink-3)}
+.ae-n{font-family:"Segoe UI",sans-serif;font-size:12.5px}
+.day-sky.full{gap:3px 18px;font-size:14px;padding-top:2px}
+.m-top{display:flex;align-items:center;gap:4px;min-width:0;flex:0 0 auto}
+.m-top .day-sky{flex:1 1 0;flex-wrap:nowrap;overflow:hidden;justify-content:flex-end;gap:6px;font-size:11.5px}
+.phone-day .day-sky.full{padding:0 2px 4px}
+@media (prefers-color-scheme:dark){.ae-phase .ae-g{color:#e0c36a}.ae.rx .ae-g,.ae.ecl .ae-g{color:#ff8a80}}
 .head-actions{display:flex;gap:2px}
 .mini{width:24px;height:24px;padding:0;border-radius:6px;font-size:14px;line-height:1;color:var(--ink-3);display:grid;place-items:center}
 .mini:hover{background:var(--accent-soft);color:var(--ink)}

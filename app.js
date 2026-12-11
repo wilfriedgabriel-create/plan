@@ -302,14 +302,14 @@ function dayHeadExtras(d) {
     sun && h('span', { title: `Sonnenaufgang in ${pl.name}` }, sunIcon(true), t(sun.rise)),
     sun && h('span', { title: `Sonnenuntergang in ${pl.name}` }, sunIcon(false), t(sun.set)),
     h('span', { title: `${m.name}, ${m.lit} % beleuchtet` }, moonIcon(m.f))),
-  h('span', { class: 'day-full' }, fmtDate(d, { day: 'numeric', month: 'long', year: 'numeric' }))];
+  h('span', { class: 'day-full' }, fmtDate(d, { day: 'numeric', month: 'long', year: 'numeric' })), skyLine(d, true)];
 }
 function renderWeek(host, map, single) {
   const m = single ? startOfDay(state.anchor) : mondayOf(state.anchor), today = dayKey(new Date());
   const days = [...Array(single ? 1 : 7)].map((_, n) => { const d = addDays(m, n), k = dayKey(d), i = (d.getDay() + 6) % 7; return { d, k, i, b: map.get(k) || { events: [], tasks: [] }, cls: (k === today ? ' today' : '') + (i > 4 ? ' weekend' : '') + (k < today ? ' past' : '') }; });
   const grid = h('div', { class: 'week' + (single ? ' one' : '') });
   grid.append(h('div', { class: 'w-corner' }), ...days.map(x => h('div', { class: 'day-head' + x.cls },
-    h('span', { class: 'day-name' }, h('span', { class: 'long' }, DAY_LONG[x.i]), h('span', { class: 'short' }, DAY_NAMES[x.i])), single ? dayHeadExtras(x.d) : h('span', { class: 'day-num' }, String(x.d.getDate())))));
+    h('span', { class: 'day-name' }, h('span', { class: 'long' }, DAY_LONG[x.i]), h('span', { class: 'short' }, DAY_NAMES[x.i])), single ? dayHeadExtras(x.d) : [h('span', { class: 'day-num' }, String(x.d.getDate())), skyLine(x.d, false)])));
   const cell = (x, items, extra, band) => h('div', { class: 'w-cell' + x.cls + (extra || ''), onclick: () => openEventDialog({ date: x.d, band }), title: 'Klicken, um einen Termin oder eine Aufgabe anzulegen' }, items);
   const top = days.map(x => [...x.b.events.filter(e => bandOf(e, x.k) === -1).map(e => eventChip(e, false, x.k)), ...x.b.tasks.map(taskChip)]);
   if (top.some(t => t.length)) grid.append(h('div', { class: 'w-label top' }, h('span', { class: 'w-name' }, 'Ganztägig'), h('span', { class: 'w-range' }, 'Aufgaben')), ...days.map((x, i) => cell(x, top[i], ' top', -1)));
@@ -324,7 +324,7 @@ function renderPhoneDay(host, map) {
   const top = b.events.filter(e => bandOf(e, k) === -1), timed = b.events.filter(e => bandOf(e, k) !== -1);
   const items = [...top.map(e => eventChip(e, false, k)), ...b.tasks.map(taskChip), ...timed.map(e => eventChip(e, false, k))];
   host.replaceChildren(h('div', { class: 'phone-day' },
-    h('div', { class: 'phone-sun' }, dayHeadExtras(d)[0]),
+    h('div', { class: 'phone-sun' }, dayHeadExtras(d)[0]), skyLine(d, true),
     items.length ? items : h('div', { class: 'empty' }, state.account || state.demo ? 'Keine Termine und Aufgaben an diesem Tag.' : 'Nach der Anmeldung erscheinen hier deine Termine.'),
     h('button', { class: 'ghost phone-add', onclick: () => openEventDialog({ date: d }) }, '+ Termin oder Aufgabe')));
 }
@@ -341,7 +341,9 @@ function renderMonth(host, map) {
       const items = [...b.events.map(e => eventChip(e, true, k)), ...b.tasks.map(taskChip)];
       const shown = items.length > max ? items.slice(0, Math.max(0, max - 1)) : items, more = items.length - shown.length;
       grid.append(h('div', { class: 'm-day' + (d.getMonth() !== month ? ' other' : '') + (k === today ? ' today' : '') + (i > 4 ? ' weekend' : ''), onclick: () => openEventDialog({ date: d }), title: 'Klicken, um einen Termin oder eine Aufgabe anzulegen' },
-        h('button', { class: 'm-num', title: 'Woche öffnen', onclick: ev => { ev.stopPropagation(); setView('week', d); } }, d.getDate() === 1 ? fmtDate(d, { day: 'numeric', month: 'short' }) : String(d.getDate())),
+        h('div', { class: 'm-top' },
+          h('button', { class: 'm-num', title: 'Woche öffnen', onclick: ev => { ev.stopPropagation(); setView('week', d); } }, d.getDate() === 1 ? fmtDate(d, { day: 'numeric', month: 'short' }) : String(d.getDate())),
+          skyLine(d, false)),
         shown, more > 0 && h('button', { class: 'm-more', onclick: ev => { ev.stopPropagation(); setView('week', d); } }, `+ ${more} weitere`)));
     }
   }
@@ -550,7 +552,7 @@ async function selectEvent(e, open) {
   document.querySelectorAll('.ev').forEach(x => x.classList.toggle('selected', x.dataset.id === e.id));
   renderSelection();
   const link = store.data.links[e.id];
-  if (link && open) { await resolveLink(link); openOneNote(link); status('OneNote-Terminnotiz wird geöffnet.'); }
+  if (link && open) { status('OneNote-Terminnotiz wird geöffnet.'); await openEventNote(e, link); }
 }
 function renderSelection() {
   const e = selectedEvent(), host = $('selection');
@@ -584,7 +586,7 @@ async function createPageForEvent() {
     const link = pageLink(await createPage(sectionId, html));
     store.data.links[e.id] = link; store.save(); render();
     status('OneNote-Terminnotiz erstellt.'); openOneNote(link);
-    status('OneNote-Terminnotiz erstellt. ' + await linkInOutlook(e, link));
+    const r = await linkInOutlook(e, link); status('OneNote-Terminnotiz erstellt. ' + r.text, r.kind);
   } catch (err) { status('OneNote-Seite konnte nicht erstellt werden: ' + errText(err), 'error'); }
   finally { $('createPageBtn').disabled = false; }
 }
@@ -592,20 +594,35 @@ async function createPageForEvent() {
 // damit die Notiz auch von Outlook aus erreichbar ist. Gibt einen kurzen Hinweistext zurück.
 async function linkInOutlook(e, link) {
   try {
-    if (!link.webUrl) return 'Kein Web-Link vorhanden – in Outlook nicht verknüpft.';
+    if (!link.webUrl) return { text: 'Kein Web-Link vorhanden – in Outlook nicht verknüpft.', kind: 'error' };
     const path = `/me/events/${encodeURIComponent(e.id)}`;
     const ev = await graph(path + '?$select=id,body,attendees');
     // Bei Terminen mit Teilnehmern nichts eintragen: Alle Eingeladenen sähen sonst den Link.
-    if ((ev.attendees || []).length) return 'Termin hat Teilnehmer – Link nicht in Outlook eingetragen.';
-    const old = ev.body?.content || '';
-    if (old.includes(link.webUrl) || old.includes(esc(link.webUrl))) return 'Link steht bereits im Outlook-Termin.';
-    const line = `<p><a href="${esc(link.webUrl)}">OneNote-Notiz öffnen</a></p>`;
+    if ((ev.attendees || []).length) return { text: 'Termin hat Teilnehmer – Link nicht in Outlook eingetragen.', kind: 'info' };
+    let old = ev.body?.content || '';
+    const hasWeb = old.includes(link.webUrl) || old.includes(esc(link.webUrl));
+    // Zwei Verweise: „in der App“ (onenote:…, öffnet das OneNote-Programm) und „im Browser“ (https, geht überall).
+    if (hasWeb && (!link.clientUrl || /in der App\s+öffnen/.test(old))) return { text: '', kind: 'info' };
+    // Frühere Fassung der Zeile (nur Web-Link) entfernen, damit sie nicht doppelt steht.
+    old = old.replace(/<p>\s*<a href="[^"]*">\s*OneNote-Notiz\s+öffnen\s*<\/a>\s*<\/p>/g, '');
+    const web = `<a href="${esc(link.webUrl)}">im Browser öffnen</a>`;
+    const line = link.clientUrl ? `<p>OneNote-Notiz: <a href="${esc(link.clientUrl)}">in der App öffnen</a> · ${web}</p>` : `<p>OneNote-Notiz: ${web}</p>`;
     const html = ev.body?.contentType === 'html' ? old : (old.trim() ? `<p>${esc(old).replace(/\r?\n/g, '<br />')}</p>` : '');
     const i = html.toLowerCase().lastIndexOf('</body>');
     const content = i >= 0 ? html.slice(0, i) + line + html.slice(i) : html + line;
     await graph(path, { ...jsonBody('PATCH', { body: { contentType: 'html', content } }), scopes: WRITE_CAL });
-    return 'Link im Outlook-Termin eingetragen.';
-  } catch (err) { return 'Link konnte nicht in den Outlook-Termin eingetragen werden: ' + errText(err); }
+    return { text: 'Link im Outlook-Termin eingetragen.', kind: 'info' };
+  } catch (err) { return { text: 'Link konnte nicht in den Outlook-Termin eingetragen werden: ' + errText(err), kind: 'error' }; }
+}
+// Öffnet eine vorhandene Terminnotiz und trägt den Link im Outlook-Termin nach, falls er dort (noch oder wieder) fehlt.
+async function openEventNote(e, link) {
+  await resolveLink(link); openOneNote(link);
+  if (!state.account || !e) return;
+  // Die Meldungen bleiben stehen (OneNote liegt inzwischen im Vordergrund), bis die nächste Meldung sie ersetzt.
+  status('Prüfe den OneNote-Link im Outlook-Termin …'); clearTimeout(statusTimer);
+  const late = new Promise(res => setTimeout(() => res({ text: 'Der Outlook-Termin hat nach 30 Sekunden nicht geantwortet – Link nicht eingetragen.', kind: 'error' }), 30000));
+  const r = await Promise.race([linkInOutlook(e, link), late]);
+  status(r.text || 'Der OneNote-Link steht im Outlook-Termin.', r.kind); clearTimeout(statusTimer);
 }
 async function weekPage() {
   const k = weekKey(), existing = store.data.links['week:' + k];
@@ -816,7 +833,7 @@ const skyCalc = (() => {
     out.pl = geo(pl, pb, 40.72 + 6.68 * sin(P) + 6.90 * cos(P) - 1.18 * sin(2 * P) - 0.03 * cos(2 * P) + 0.15 * sin(3 * P) - 0.14 * cos(3 * P));
     return out;
   }
-  return date => {
+  const calc = date => {
     const a = lons(date), b = lons(new Date(date.valueOf() + 36e5)), bodies = {};
     for (const key of Object.keys(a)) {
       const lon = a[key], sign = Math.floor(lon / 30);
@@ -824,7 +841,90 @@ const skyCalc = (() => {
     }
     return bodies;
   };
+  calc.lons = lons;                                                          // reine Längen, für die Himmelsereignisse
+  calc.moonLat = date => {                                                   // ekliptikale Breite des Mondes (Finsternisse)
+    const d = date.valueOf() / 864e5 + 2440587.5 - 2451543.5, S = el('su', d), Mo = el('mo', d);
+    const Mm = Mo.M, Lm = Mm + Mo.w + Mo.N, D = Lm - (S.M + S.w), F = Lm - Mo.N;
+    return orbit(Mo).lat - 0.173 * sin(F - 2 * D) - 0.055 * sin(Mm - F - 2 * D) - 0.046 * sin(Mm + F - 2 * D) + 0.033 * sin(F + 2 * D) + 0.017 * sin(2 * Mm + F);
+  };
+  return calc;
 })();
+
+/* ---------- Himmelsereignisse in Symbolsprache (Tag, Woche, Monat) ---------- */
+// Aus skyCalc stündlich abgetastet, je Monat einmal berechnet: Mondphasen (● ◑ ○ ◐, Finsternisse ◉ ◎), Zeichenwechsel
+// (→), Stillstände (℞ rückläufig, D rechtläufig) und die Hauptaspekte ☌ □ △ ☍ der langsamen Planeten ♃ ♄ ♅ ♆ ♇.
+// Der Mondlauf (☽→) gehört nur in die Tagesansicht (minor). Zeiten gelten für den Rechner (Ortszeit), auf wenige Minuten genau.
+const astroEv = (() => {
+  const H = 36e5, cache = new Map(), SLOW = ['ju', 'sa', 'ur', 'ne', 'pl'], MOVERS = ['su', 'mo', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'];
+  const sgn = (x, t) => ((x - t + 540) % 360) - 180;                         // Abstand zum Zielwinkel, −180…180
+  const dl = (a, b) => ((b - a + 540) % 360) - 180;                          // kürzeste Strecke a → b
+  const PHASES = [[0, '●', 'Neumond'], [90, '◑', 'Halbmond, zunehmend'], [180, '○', 'Vollmond'], [270, '◐', 'Halbmond, abnehmend']];
+  const ASPECTS = [[0, '☌', 'Konjunktion'], [90, '□', 'Quadrat'], [270, '□', 'Quadrat'], [120, '△', 'Trigon'], [240, '△', 'Trigon'], [180, '☍', 'Opposition']];
+  const CARDINAL = { 0: 'Frühlingsanfang', 3: 'Sommeranfang', 6: 'Herbstanfang', 9: 'Winteranfang' };
+  const where = lon => { const s = Math.floor(((lon % 360) + 360) % 360 / 30); return `${Math.floor(lon - s * 30)}° ${SIGN_NAMES[s]}`; };
+  function compute(y, m) {
+    const t0 = new Date(y, m, 1).valueOf(), t1 = new Date(y, m + 1, 1).valueOf(), n = Math.ceil((t1 - t0) / H) + 3, T = [], L = [], out = [];
+    for (let i = 0; i < n; i++) { T.push(t0 + (i - 1) * H); L.push(skyCalc.lons(new Date(T[i]))); }
+    const add = (t, e) => { if (t >= t0 && t < t1) out.push(Object.assign({ t: new Date(t) }, e)); };
+    const at = (i, f, k) => L[i][k] + f * dl(L[i][k], L[i + 1][k]);          // Länge zwischen zwei Abtastpunkten
+    for (let i = 0; i < n - 1; i++) {
+      const a = L[i], b = L[i + 1];
+      // Mondphasen und Finsternisse
+      const e0 = (a.mo - a.su + 360) % 360, e1 = (b.mo - b.su + 360) % 360;
+      for (const [tg, g, name] of PHASES) {
+        const s0 = sgn(e0, tg), s1 = sgn(e1, tg); if (!(s0 < 0 && s1 >= 0)) continue;
+        const f = -s0 / (s1 - s0), t = T[i] + f * H, lon = at(i, f, 'mo'), sg = Math.floor(((lon % 360) + 360) % 360 / 30);
+        let glyph = g, title = `${name} in ${SIGN_NAMES[sg]}`, cls = '';
+        if (tg === 0 && Math.abs(skyCalc.moonLat(new Date(t))) < 1.5) { glyph = '◉'; title = `Sonnenfinsternis bei ${where(lon)}`; cls = 'ecl'; }
+        if (tg === 180 && Math.abs(skyCalc.moonLat(new Date(t))) < 1.04) { glyph = '◎'; title = `Mondfinsternis bei ${where(lon)}`; cls = 'ecl'; }
+        add(t, { kind: 'phase', g: glyph + SIGN_GLYPHS[sg], title, label: title, cls });
+      }
+      // Zeichenwechsel
+      for (const k of MOVERS) {
+        const s0 = Math.floor(a[k] / 30), s1 = Math.floor(b[k] / 30); if (s0 === s1) continue;
+        const d = dl(a[k], b[k]), B = (d > 0 ? s1 : s0) * 30, f = -sgn(a[k], B) / d, back = d < 0 && k !== 'mo';
+        let title = `${PLANETS[k][1]} tritt in ${SIGN_NAMES[s1]}${back ? ' (rückläufig)' : ''}`;
+        if (k === 'su' && CARDINAL[s1] != null) title += ` – ${CARDINAL[s1]}`;
+        add(T[i] + f * H, { kind: 'ingress', g: `${PLANETS[k][0]}→${SIGN_GLYPHS[s1]}`, title, label: title, minor: k === 'mo', cls: back ? 'rx' : (k === 'su' && CARDINAL[s1] != null ? 'major' : '') });
+      }
+      // Stillstände (aus der Stundenbewegung)
+      if (i < n - 2) for (const k of MOVERS.slice(2)) {
+        const v0 = dl(a[k], b[k]), v1 = dl(b[k], L[i + 2][k]); if (!((v0 < 0) !== (v1 < 0))) continue;
+        const f = v0 / (v0 - v1), t = T[i] + (0.5 + f) * H, retro = v1 < 0, lon = at(i, Math.min(1, 0.5 + f), k);
+        const title = `${PLANETS[k][1]} wird ${retro ? 'rückläufig' : 'rechtläufig'} bei ${where(lon)}`;
+        add(t, { kind: 'station', g: `${PLANETS[k][0]}${retro ? '℞' : 'D'}`, title, label: title, cls: retro ? 'rx' : '' });
+      }
+      // Hauptaspekte der langsamen Planeten
+      for (let p = 0; p < SLOW.length; p++) for (let q = p + 1; q < SLOW.length; q++) {
+        const A = SLOW[p], Bk = SLOW[q], D0 = (a[A] - a[Bk] + 360) % 360, D1 = (b[A] - b[Bk] + 360) % 360;
+        for (const [tg, g, name] of ASPECTS) {
+          const s0 = sgn(D0, tg), s1 = sgn(D1, tg); if (Math.abs(s0) > 5 || Math.abs(s1) > 5 || (s0 < 0) === (s1 < 0)) continue;
+          const f = -s0 / (s1 - s0), title = `${PLANETS[A][1]} ${name} ${PLANETS[Bk][1]} bei ${where(at(i, f, A))}`;
+          add(T[i] + f * H, { kind: 'aspect', g: `${PLANETS[A][0]}${g}${PLANETS[Bk][0]}`, title, label: title });
+        }
+      }
+    }
+    const days = new Map();
+    out.sort((x, y) => x.t - y.t).forEach(e => { const k = dayKey(e.t); if (!days.has(k)) days.set(k, []); days.get(k).push(e); });
+    return days;
+  }
+  return d => {
+    const key = d.getFullYear() * 12 + d.getMonth();
+    if (!cache.has(key)) cache.set(key, compute(d.getFullYear(), d.getMonth()));
+    return cache.get(key).get(dayKey(d)) || [];
+  };
+})();
+// Symbole einfarbig erzwingen (sonst zeigt Windows manche als bunte Emoji).
+const sym = s => s.replace(/[←-⯿]/g, c => c + '︎');
+function astroChip(e, full) {
+  return h('span', { class: `ae ae-${e.kind}${e.cls ? ' ' + e.cls : ''}`, title: `${e.title} · ${fmtTime(e.t)} Uhr` },
+    h('span', { class: 'ae-g' }, sym(e.g)), full && h('span', { class: 'ae-t' }, fmtTime(e.t)), full && h('span', { class: 'ae-n' }, e.label));
+}
+// Zeile mit den Ereignissen eines Tages; full = Tagesansicht (mit Uhrzeit, Klartext und Mondlauf).
+function skyLine(d, full) {
+  const list = astroEv(d).filter(e => full || !e.minor);
+  return list.length ? h('div', { class: 'day-sky' + (full ? ' full' : '') }, list.map(e => astroChip(e, full))) : null;
+}
 function renderSky(b) {
   const asc = Math.max(0, SIGN_NAMES.findIndex(n => n.toLowerCase() === String(C.ascendant || 'Skorpion').toLowerCase()));
   const house = p => ((p.sign - asc + 12) % 12) + 1;                       // Häuser als ganze Zeichen ab dem Aszendenten
@@ -1011,7 +1111,7 @@ function bind() {
   $('editEventBtn').onclick = () => { const e = selectedEvent(); if (e) openEventDialog({ event: e }); };
   $('deleteEventBtn').onclick = () => deleteEvent(selectedEvent());
   $('createPageBtn').onclick = createPageForEvent; $('weekPageBtn').onclick = weekPage;
-  $('openPageBtn').onclick = async () => { const l = store.data.links[state.selectedId]; if (l) { await resolveLink(l); openOneNote(l); } };
+  $('openPageBtn').onclick = async () => { const l = store.data.links[state.selectedId]; if (l) await openEventNote(selectedEvent(), l); };
   $('focus').addEventListener('input', focusChanged);
   $('openOutlookBtn').onclick = () => openApp('outlook'); $('openOneNoteBtn').onclick = () => openApp('onenote'); $('openCapacitiesBtn').onclick = () => openApp('capacities');
   $('status').onclick = () => status('');
