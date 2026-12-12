@@ -852,14 +852,14 @@ const skyCalc = (() => {
 
 /* ---------- Himmelsereignisse in Symbolsprache (Tag, Woche, Monat) ---------- */
 // Aus skyCalc stündlich abgetastet, je Monat einmal berechnet: Mondphasen (● ◑ ○ ◐, Finsternisse ◉ ◎), Zeichenwechsel
-// (→), Stillstände (℞ rückläufig, D rechtläufig) und die Hauptaspekte ☌ □ △ ☍ der langsamen Planeten ♃ ♄ ♅ ♆ ♇ (auch mit ♂; mit ☉ nur ☌ ☍).
+// (→), Stillstände (℞ rückläufig, D rechtläufig) und die Hauptaspekte ☌ □ △ ☍ der langsamen Planeten ♃ ♄ ♅ ♆ ♇ (auch mit ♂; mit ☉ ☿ ♀ nur ☌ ☍).
 // Der Mondlauf (☽→) gehört nur in die Tagesansicht (minor). Zeiten gelten für den Rechner (Ortszeit), auf wenige Minuten genau.
 const astroEv = (() => {
   const H = 36e5, cache = new Map(), SLOW = ['ju', 'sa', 'ur', 'ne', 'pl'], MOVERS = ['su', 'mo', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'];
-  // Aspektpaare: die langsamen Planeten untereinander (alle Hauptaspekte), Mars mit ihnen (alle), Sonne mit ihnen (nur ☌ und ☍).
+  // Aspektpaare: die langsamen Planeten untereinander (alle Hauptaspekte), Mars mit ihnen (alle), Sonne, Merkur und Venus mit ihnen (nur ☌ und ☍).
   const PAIRS = [];
   SLOW.forEach((A, p) => SLOW.slice(p + 1).forEach(B => PAIRS.push([A, B, null])));
-  SLOW.forEach(B => { PAIRS.push(['ma', B, null]); PAIRS.push(['su', B, [0, 180]]); });
+  SLOW.forEach(B => { PAIRS.push(['ma', B, null]); for (const k of ['su', 'me', 've']) PAIRS.push([k, B, [0, 180]]); });
   const sgn = (x, t) => ((x - t + 540) % 360) - 180;                         // Abstand zum Zielwinkel, −180…180
   const dl = (a, b) => ((b - a + 540) % 360) - 180;                          // kürzeste Strecke a → b
   const PHASES = [[0, '●', 'Neumond'], [90, '◑', 'Halbmond, zunehmend'], [180, '○', 'Vollmond'], [270, '◐', 'Halbmond, abnehmend']];
