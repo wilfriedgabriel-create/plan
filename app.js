@@ -852,10 +852,14 @@ const skyCalc = (() => {
 
 /* ---------- Himmelsereignisse in Symbolsprache (Tag, Woche, Monat) ---------- */
 // Aus skyCalc stündlich abgetastet, je Monat einmal berechnet: Mondphasen (● ◑ ○ ◐, Finsternisse ◉ ◎), Zeichenwechsel
-// (→), Stillstände (℞ rückläufig, D rechtläufig) und die Hauptaspekte ☌ □ △ ☍ der langsamen Planeten ♃ ♄ ♅ ♆ ♇.
+// (→), Stillstände (℞ rückläufig, D rechtläufig) und die Hauptaspekte ☌ □ △ ☍ der langsamen Planeten ♃ ♄ ♅ ♆ ♇ (auch mit ♂; mit ☉ nur ☌ ☍).
 // Der Mondlauf (☽→) gehört nur in die Tagesansicht (minor). Zeiten gelten für den Rechner (Ortszeit), auf wenige Minuten genau.
 const astroEv = (() => {
   const H = 36e5, cache = new Map(), SLOW = ['ju', 'sa', 'ur', 'ne', 'pl'], MOVERS = ['su', 'mo', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'];
+  // Aspektpaare: die langsamen Planeten untereinander (alle Hauptaspekte), Mars mit ihnen (alle), Sonne mit ihnen (nur ☌ und ☍).
+  const PAIRS = [];
+  SLOW.forEach((A, p) => SLOW.slice(p + 1).forEach(B => PAIRS.push([A, B, null])));
+  SLOW.forEach(B => { PAIRS.push(['ma', B, null]); PAIRS.push(['su', B, [0, 180]]); });
   const sgn = (x, t) => ((x - t + 540) % 360) - 180;                         // Abstand zum Zielwinkel, −180…180
   const dl = (a, b) => ((b - a + 540) % 360) - 180;                          // kürzeste Strecke a → b
   const PHASES = [[0, '●', 'Neumond'], [90, '◑', 'Halbmond, zunehmend'], [180, '○', 'Vollmond'], [270, '◐', 'Halbmond, abnehmend']];
@@ -895,9 +899,10 @@ const astroEv = (() => {
         add(t, { kind: 'station', g: `${PLANETS[k][0]}${retro ? '℞' : 'D'}`, title, label: title, cls: retro ? 'rx' : '' });
       }
       // Hauptaspekte der langsamen Planeten
-      for (let p = 0; p < SLOW.length; p++) for (let q = p + 1; q < SLOW.length; q++) {
-        const A = SLOW[p], Bk = SLOW[q], D0 = (a[A] - a[Bk] + 360) % 360, D1 = (b[A] - b[Bk] + 360) % 360;
+      for (const [A, Bk, only] of PAIRS) {
+        const D0 = (a[A] - a[Bk] + 360) % 360, D1 = (b[A] - b[Bk] + 360) % 360;
         for (const [tg, g, name] of ASPECTS) {
+          if (only && !only.includes(tg)) continue;
           const s0 = sgn(D0, tg), s1 = sgn(D1, tg); if (Math.abs(s0) > 5 || Math.abs(s1) > 5 || (s0 < 0) === (s1 < 0)) continue;
           const f = -s0 / (s1 - s0), title = `${PLANETS[A][1]} ${name} ${PLANETS[Bk][1]} bei ${where(at(i, f, A))}`;
           add(T[i] + f * H, { kind: 'aspect', g: `${PLANETS[A][0]}${g}${PLANETS[Bk][0]}`, title, label: title });
