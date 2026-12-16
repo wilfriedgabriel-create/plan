@@ -625,72 +625,198 @@ function tbGraphData(items, withObjs) {
   if (withObjs) for (const m of items) for (const ref of m.refs || []) { const t = tbFindByTitle(ref); if (t && nodes.has('o:' + t.id)) edge('o:' + m.id, 'o:' + t.id, 'link'); }
   return { nodes: [...nodes.values()], edges: [...edges.values()] };
 }
-function tbLayout(nodes, edges, W, H) {
-  // einfache Kräfte-Simulation: Abstoßung zwischen allen Knoten, Federn entlang der Kanten, leichter Zug zur Mitte
-  const n = nodes.length, idx = new Map(nodes.map((v, i) => [v.id, i])), ga = Math.PI * (3 - Math.sqrt(5));
-  nodes.forEach((v, i) => { const r = 18 * Math.sqrt(i + 1); v.x = W / 2 + r * Math.cos(i * ga); v.y = H / 2 + r * Math.sin(i * ga); });
-  const E = edges.map(e => [idx.get(e.a), idx.get(e.b), e.w]), L = 64;
-  const steps = n > 200 ? 220 : 360;
-  for (let s = 0; s < steps; s++) {
-    const t = 1 - s / steps, fx = new Float64Array(n), fy = new Float64Array(n);
-    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-      let dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y, d2 = dx * dx + dy * dy || 0.01;
-      if (d2 > 160000) continue;
-      const f = L * L / d2; fx[i] += dx * f * 0.06; fy[i] += dy * f * 0.06; fx[j] -= dx * f * 0.06; fy[j] -= dy * f * 0.06;
-    }
-    for (const [a, b, w] of E) {
-      const dx = nodes[b].x - nodes[a].x, dy = nodes[b].y - nodes[a].y, d = Math.hypot(dx, dy) || 0.01, f = (d - L) / d * 0.04 * Math.min(3, 1 + Math.log(w));
-      fx[a] += dx * f; fy[a] += dy * f; fx[b] -= dx * f; fy[b] -= dy * f;
-    }
-    for (let i = 0; i < n; i++) {
-      fx[i] += (W / 2 - nodes[i].x) * 0.025; fy[i] += (H / 2 - nodes[i].y) * 0.04;
-      const m = Math.hypot(fx[i], fy[i]), cap = 18 * t + 0.5, k = m > cap ? cap / m : 1;
-      nodes[i].x += fx[i] * k; nodes[i].y += fy[i] * k;
-    }
+/* ---------- Wissensnetz: lebendige Kräfte-Simulation (Ziehen, Schieben, Zoomen), Farben nach Themen-Gruppen ---------- */
+const TB_NET_COLORS = ['#537997', '#c9a227', '#6f9a58', '#b5654a', '#8764b8', '#3f8f8a', '#b0577f', '#7c8798', '#a07a3c', '#4f7bb8'];
+function tbClusters(items) {   // Tag-Gruppen per Label-Ausbreitung über gemeinsam verwendete Tags
+  const adj = new Map(), add = (a, b) => { if (!adj.has(a)) adj.set(a, new Map()); adj.get(a).set(b, (adj.get(a).get(b) || 0) + 1); };
+  for (const m of items) { const ts = [...new Set((m.tags || []).map(tbNorm))]; ts.forEach(t => adj.has(t) || adj.set(t, new Map())); for (let i = 0; i < ts.length; i++) for (let j = 0; j < ts.length; j++) if (i !== j) add(ts[i], ts[j]); }
+  const lab = new Map([...adj.keys()].map(t => [t, t])), order = [...adj.keys()];
+  for (let it = 0; it < 12; it++) for (const t of order) {
+    const score = new Map(); for (const [u, w] of adj.get(t)) score.set(lab.get(u), (score.get(lab.get(u)) || 0) + w);
+    let best = lab.get(t), bw = -1; for (const [l, w] of score) if (w > bw || (w === bw && l < best)) { best = l; bw = w; }
+    lab.set(t, best);
   }
+  const size = new Map(); for (const l of lab.values()) size.set(l, (size.get(l) || 0) + 1);
+  const rank = [...size.entries()].sort((a, b) => b[1] - a[1]).map(([l]) => l);
+  return t => TB_NET_COLORS[Math.max(0, rank.indexOf(lab.get(tbNorm(t)))) % TB_NET_COLORS.length];
 }
 function tbGraph(items) {
   const NS = 'http://www.w3.org/2000/svg', withObjs = !!tb.netObjs;
-  const toggle = h('label', { class: 'jr-net-opt small' }, h('input', { type: 'checkbox', checked: withObjs, onchange: e => { tb.netObjs = e.target.checked; try { localStorage.setItem('mw-tb-netobj', tb.netObjs ? '1' : ''); } catch { } tbRender(); } }), ' Einträge und Notizen zeigen');
-  const capped = withObjs ? items.slice(0, 160) : items, { nodes, edges } = tbGraphData(capped, withObjs);
-  const head = h('div', { class: 'jr-net-head' }, toggle, h('span', { class: 'muted small' },
-    withObjs ? `${capped.length} Objekte${items.length > capped.length ? ' (die neuesten)' : ''} · ${nodes.filter(v => v.type === 'tag').length} Tags` : `${nodes.length} Tags · Linien: gemeinsam verwendet`));
-  if (!nodes.length) return h('div', { class: 'jr-net' }, head, h('div', { class: 'jr-empty' }, 'Noch keine Tags. Ein #wort im Text wird zum Tag.'));
-  const W = Math.max(360, Math.min(1000, 200 + 110 * Math.sqrt(nodes.length))), H = W * 0.62;
-  tbLayout(nodes, edges, W, H);
-  const maxN = Math.max(...nodes.filter(v => v.type === 'tag').map(v => v.n), 1), sel = tbNorm(tb.filter.tag);
-  const xs = nodes.map(v => v.x), ys = nodes.map(v => v.y), k = Math.max(1, (Math.max(...xs) - Math.min(...xs)) / 700), pad = 40 * k;   // große Netze: Schrift und Punkte mitwachsen lassen
-  nodes.forEach(v => { v.r = (v.type === 'tag' ? 5 + 13 * Math.sqrt(v.n / maxN) : 4.5) * k; });
-  const x0 = Math.min(...xs) - pad - 20 * k, y0 = Math.min(...ys) - pad, vw = Math.max(...xs) - x0 + pad + 40 * k, vh = Math.max(...ys) - y0 + pad;
-  const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', `${x0} ${y0} ${vw} ${vh}`); svg.setAttribute('class', 'jr-net-svg'); svg.style.maxWidth = Math.round(vw * 1.5) + 'px';
-  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Netz der Tags');
+  const live = tb.netLive !== false;
+  const store = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
+  const capped = withObjs ? items.slice(0, 240) : items, { nodes, edges } = tbGraphData(capped, withObjs);
+  const toggle = h('label', { class: 'jr-net-opt small' }, h('input', { type: 'checkbox', checked: withObjs, onchange: e => { tb.netObjs = e.target.checked; store('mw-tb-netobj', tb.netObjs ? '1' : ''); tbRender(); } }), ' Einträge und Notizen zeigen');
+  const info = h('span', { class: 'muted small' }, withObjs ? `${capped.length} Objekte${items.length > capped.length ? ' (die neuesten)' : ''} · ${nodes.filter(v => v.type === 'tag').length} Tags` : `${nodes.length} Tags · Linien: gemeinsam verwendet`);
+  if (!nodes.length) return h('div', { class: 'jr-net' }, h('div', { class: 'jr-net-head' }, toggle, info), h('div', { class: 'jr-empty' }, 'Noch keine Tags. Ein #wort im Text wird zum Tag.'));
+
+  const color = tbClusters(tbLive()), pos = tb.netPos || (tb.netPos = new Map());
+  const view = tb.netView || (tb.netView = { x: 0, y: 0, k: 1, fit: true });
+  const maxN = Math.max(...nodes.filter(v => v.type === 'tag').map(v => v.n), 1), L = withObjs ? 44 : 78;
+  const byId = new Map(nodes.map(v => [v.id, v])), nb = new Map(nodes.map(v => [v.id, new Set([v.id])]));
+  for (const e of edges) { nb.get(e.a).add(e.b); nb.get(e.b).add(e.a); }
+  const ga = Math.PI * (3 - Math.sqrt(5));
+  nodes.forEach((v, i) => {
+    v.r = v.type === 'tag' ? 6 + 16 * Math.sqrt(v.n / maxN) : 5;
+    v.c = v.type === 'tag' ? color(v.label) : (v.m.tags && v.m.tags[0] ? color(v.m.tags[0]) : '#9aa5a0');
+    const p = pos.get(v.id), near = !p && [...nb.get(v.id)].map(id => pos.get(id)).find(Boolean);
+    if (p) { v.x = p.x; v.y = p.y; }
+    else if (near) { v.x = near.x + (Math.random() - .5) * 40; v.y = near.y + (Math.random() - .5) * 40; }
+    else { const r = 22 * Math.sqrt(i + 1); v.x = r * Math.cos(i * ga); v.y = r * Math.sin(i * ga); }
+    v.vx = v.vy = 0; v.ph = Math.random() * 6.283;
+  });
+  const E = edges.map(e => ({ e, a: byId.get(e.a), b: byId.get(e.b) })), maxW = Math.max(...edges.map(e => e.w), 1);
+
+  const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('class', 'jr-net-svg'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Wissensnetz der Tags');
   const el = (tag, a, parent) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); (parent || svg).append(e); return e; };
-  const gE = el('g', { class: 'jr-net-edges' }), gN = el('g', { class: 'jr-net-nodes' }), byId = new Map(nodes.map(v => [v.id, v])), nb = new Map(nodes.map(v => [v.id, new Set([v.id])]));
-  const maxW = Math.max(...edges.map(e => e.w), 1);
-  for (const e of edges) {
-    const a = byId.get(e.a), b = byId.get(e.b); nb.get(e.a).add(e.b); nb.get(e.b).add(e.a);
-    e.el = el('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'jr-net-e ' + e.kind, 'stroke-width': (e.kind === 'tag' ? 0.8 + 3.2 * e.w / maxW : e.kind === 'link' ? 1.6 : 0.9) * k }, gE);
-    if (e.kind === 'tag') el('title', {}, e.el).textContent = `#${a.label} und #${b.label}: ${e.w}×`;
+  const world = el('g', {}), gE = el('g', { class: 'jr-net-edges' }, world), gN = el('g', { class: 'jr-net-nodes' }, world);
+  for (const x of E) {
+    x.el = el('line', { class: 'jr-net-e ' + x.e.kind, 'stroke-width': x.e.kind === 'tag' ? (0.8 + 3.4 * x.e.w / maxW).toFixed(2) : x.e.kind === 'link' ? 1.8 : 0.9 }, gE);
+    if (x.e.kind === 'tag') el('title', {}, x.el).textContent = `#${x.a.label} und #${x.b.label}: ${x.e.w}× gemeinsam`;
   }
-  const light = id => {
-    svg.classList.toggle('focus', !!id);
-    const s = id ? nb.get(id) : null;
-    nodes.forEach(v => v.g.classList.toggle('hi', !!s && s.has(v.id)));
-    edges.forEach(e => e.el.classList.toggle('hi', !!id && (e.a === id || e.b === id)));
-  };
   for (const v of [...nodes].sort((a, b) => (a.type === 'tag') - (b.type === 'tag'))) {
-    const g = v.g = el('g', { class: 'jr-net-n ' + v.type + (v.type === 'tag' && tbNorm(v.label) === sel ? ' sel' : ''), transform: `translate(${v.x.toFixed(1)},${v.y.toFixed(1)})`, tabindex: '0' }, gN);
-    el('circle', { r: v.r }, g);
-    if (v.type === 'tag') { const t = el('text', { y: v.r + 12 * k, 'text-anchor': 'middle', 'font-size': (11.5 * k).toFixed(1) }, g); t.textContent = '#' + v.label; }
-    el('title', {}, g).textContent = v.type === 'tag' ? `#${v.label} – ${v.n}× · Klicken: filtern` : `${TB_KIND[v.m.kind]}: ${v.label} (${tbShortDate(v.m.date)})`;
-    const act = () => v.type === 'tag' ? tbFilterTag(v.label) : tbRead(v.m.id);
-    g.addEventListener('click', act); g.addEventListener('keydown', e => { if (e.key === 'Enter') act(); });
-    g.addEventListener('mouseenter', () => light(v.id)); g.addEventListener('mouseleave', () => light(null));
-    g.addEventListener('focus', () => light(v.id)); g.addEventListener('blur', () => light(null));
+    const g = v.g = el('g', { class: 'jr-net-n ' + v.type, tabindex: '0' }, gN); g.dataset.id = v.id;
+    el('circle', { r: v.r, fill: v.c }, g);
+    const t = el('text', { y: v.r + 13, 'text-anchor': 'middle', class: v.type === 'tag' ? '' : 'ol' }, g);
+    t.textContent = v.type === 'tag' ? '#' + v.label : (v.label.length > 34 ? v.label.slice(0, 33) + '…' : v.label);
+    el('title', {}, g).textContent = v.type === 'tag' ? `#${v.label} – ${v.n}×` : `${TB_KIND[v.m.kind]}: ${v.label} (${tbShortDate(v.m.date)})`;
   }
-  if (sel && byId.has('t:' + sel)) light('t:' + sel);
-  const legend = withObjs ? h('div', { class: 'jr-net-legend small muted' }, h('span', { class: 'dot tag' }), 'Tag ', h('span', { class: 'dot eintrag' }), 'Eintrag ', h('span', { class: 'dot notiz' }), 'Notiz ', h('span', { class: 'ln' }), '[[Verknüpfung]]') : null;
-  return h('div', { class: 'jr-net' }, head, h('div', { class: 'jr-net-box' }, svg), legend);
+
+  // Auswahl: Nachbarn hervorheben, Seitenleiste mit den Objekten zum Tag
+  const panel = h('div', { class: 'jr-net-panel hidden' });
+  let hover = null;
+  const light = () => {
+    const id = hover || tb.netSel, s = id && nb.get(id);
+    svg.classList.toggle('focus', !!s);
+    nodes.forEach(v => { v.g.classList.toggle('hi', !!s && s.has(v.id)); v.g.classList.toggle('sel', v.id === tb.netSel); });
+    E.forEach(x => x.el.classList.toggle('hi', !!s && (x.a.id === id || x.b.id === id)));
+  };
+  const showPanel = () => {
+    const v = tb.netSel && byId.get(tb.netSel);
+    if (!v || v.type !== 'tag') { panel.classList.add('hidden'); return; }
+    const key = tbNorm(v.label), list = tbLive().filter(m => (m.tags || []).some(t => tbNorm(t) === key)).sort((a, b) => b.date.localeCompare(a.date));
+    const rel = [...nb.get(v.id)].filter(id => id !== v.id && byId.get(id).type === 'tag').map(id => byId.get(id)).sort((a, b) => b.n - a.n).slice(0, 8);
+    panel.classList.remove('hidden');
+    panel.replaceChildren(
+      h('div', { class: 'jr-net-ph' }, h('b', { style: `color:${v.c}` }, '#' + v.label), h('span', { class: 'muted small' }, list.length + (list.length === 1 ? ' Objekt' : ' Objekte')),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Schließen', onclick: () => { tb.netSel = null; light(); showPanel(); } }, '×')),
+      h('button', { type: 'button', class: 'ghost small', onclick: () => { tb.layout = 'liste'; store('mw-tb-layout', 'liste'); tb.filter.tag = ''; tbFilterTag(v.label); } }, 'Liste mit diesem Tag zeigen'),
+      rel.length ? h('div', { class: 'jr-net-rel' }, rel.map(r => h('button', { type: 'button', class: 'jr-tag', onclick: () => select(r.id, true) }, '#' + r.label))) : null,
+      h('div', { class: 'jr-net-list' }, list.slice(0, 30).map(m => h('button', { type: 'button', class: 'jr-ref', onclick: () => tbRead(m.id) },
+        h('span', { class: 'jr-ref-kind' }, tbShortDate(m.date)), h('span', { class: 'jr-ref-title' }, tbTitleOf(m) || TB_KIND[m.kind])))));
+  };
+  const select = (id, center) => {
+    tb.netSel = tb.netSel === id && !center ? null : id; light(); showPanel();
+    const v = byId.get(id); if (center && v) { glide(-v.x * view.k, -v.y * view.k); }
+    heat(0.25);
+  };
+
+  // Simulation
+  let alpha = pos.size && nodes.every(v => pos.has(v.id)) ? 0.12 : 1, raf = 0, last = 0, W = 800, H = 500, drag = null;
+  const heat = a => { alpha = Math.max(alpha, a); if (!raf) raf = requestAnimationFrame(frame); };
+  const tick = t => {
+    const n = nodes.length, rep = L * L * 0.9;
+    for (let i = 0; i < n; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+        if (d2 > 90000) continue; if (d2 < 1) { dx = Math.random() - .5; dy = Math.random() - .5; d2 = 1; }
+        const d = Math.sqrt(d2), min = a.r + b.r + 6;
+        const f = rep / d2 * alpha * 0.1;
+        a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+        if (d < min) { const p = (min - d) / d * 0.25; a.x += dx * p; a.y += dy * p; b.x -= dx * p; b.y -= dy * p; }   // nicht überlappen
+      }
+    }
+    for (const x of E) {
+      const a = x.a, b = x.b, dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01, want = L + (a.r + b.r) * 0.6;
+      const f = (d - want) / d * 0.06 * alpha * Math.min(3, 1 + Math.log(x.e.w));
+      a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    }
+    for (const v of nodes) {
+      v.vx -= v.x * 0.006 * alpha; v.vy -= v.y * 0.009 * alpha;
+      if (live) { v.vx += Math.sin(t * 0.0006 + v.ph) * 0.012; v.vy += Math.cos(t * 0.0005 + v.ph * 1.3) * 0.012; }   // leises Atmen
+      if (v === (drag && drag.v)) { v.vx = v.vy = 0; continue; }
+      v.vx *= 0.62; v.vy *= 0.62; v.x += v.vx; v.y += v.vy;
+    }
+  };
+  const draw = () => {
+    world.setAttribute('transform', `translate(${(W / 2 + view.x).toFixed(1)},${(H / 2 + view.y).toFixed(1)}) scale(${view.k.toFixed(3)})`);
+    svg.classList.toggle('near', view.k > 1.35);
+    for (const v of nodes) { v.g.setAttribute('transform', `translate(${v.x.toFixed(1)},${v.y.toFixed(1)})`); pos.set(v.id, { x: v.x, y: v.y }); }
+    for (const x of E) { x.el.setAttribute('x1', x.a.x.toFixed(1)); x.el.setAttribute('y1', x.a.y.toFixed(1)); x.el.setAttribute('x2', x.b.x.toFixed(1)); x.el.setAttribute('y2', x.b.y.toFixed(1)); }
+  };
+  const fit = () => {
+    const xs = nodes.map(v => v.x), ys = nodes.map(v => v.y), x0 = Math.min(...xs) - 40, x1 = Math.max(...xs) + 40, y0 = Math.min(...ys) - 30, y1 = Math.max(...ys) + 40;
+    view.k = Math.max(0.25, Math.min(1.6, W / (x1 - x0), H / (y1 - y0))); view.x = -(x0 + x1) / 2 * view.k; view.y = -(y0 + y1) / 2 * view.k;
+  };
+  let glideTo = null;
+  const glide = (x, y) => { glideTo = { x, y }; heat(0.02); };
+  function frame(t) {
+    raf = 0;
+    if (!svg.isConnected) return;   // Ansicht verlassen: Simulation endet
+    const r = svg.getBoundingClientRect(); W = r.width || W; H = r.height || H;
+    if (document.hidden) { setTimeout(() => heat(0), 600); return; }
+    const steps = alpha > 0.5 ? 3 : 1;
+    for (let s = 0; s < steps; s++) tick(t);
+    alpha = Math.max(live ? 0.018 : 0, alpha * 0.985);
+    if (view.fit && alpha > 0.05) fit();
+    if (glideTo) { view.x += (glideTo.x - view.x) * 0.15; view.y += (glideTo.y - view.y) * 0.15; if (Math.abs(glideTo.x - view.x) + Math.abs(glideTo.y - view.y) < 1) glideTo = null; }
+    draw();
+    if (live || alpha > 0.02 || drag || glideTo) raf = requestAnimationFrame(frame);
+    last = t;
+  }
+
+  // Bedienung: Punkt ziehen, Hintergrund schieben, Mausrad/zwei Finger zoomen
+  const ptrs = new Map(); let pan = null, pinch = null;
+  const toWorld = (cx, cy) => { const r = svg.getBoundingClientRect(); return { x: (cx - r.left - W / 2 - view.x) / view.k, y: (cy - r.top - H / 2 - view.y) / view.k }; };
+  const zoomAt = (cx, cy, f) => {
+    const r = svg.getBoundingClientRect(), k = Math.max(0.2, Math.min(4, view.k * f)), px = cx - r.left - W / 2, py = cy - r.top - H / 2;
+    view.x = px - (px - view.x) * k / view.k; view.y = py - (py - view.y) * k / view.k; view.k = k; view.fit = false; glideTo = null; heat(0); draw();
+  };
+  svg.addEventListener('pointerdown', e => {
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); svg.setPointerCapture(e.pointerId);
+    if (ptrs.size === 2) { const [p, q] = [...ptrs.values()]; pinch = { d: Math.hypot(p.x - q.x, p.y - q.y) }; drag = pan = null; return; }
+    const g = e.target.closest('.jr-net-n'), v = g && byId.get(g.dataset.id);
+    if (v) { drag = { v, sx: e.clientX, sy: e.clientY, moved: false }; heat(0.3); }
+    else pan = { sx: e.clientX, sy: e.clientY, x: view.x, y: view.y, moved: false };
+  });
+  svg.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId)) { const g = e.target.closest && e.target.closest('.jr-net-n'); const id = g ? g.dataset.id : null; if (id !== hover) { hover = id; light(); } return; }
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && ptrs.size === 2) { const [p, q] = [...ptrs.values()], d = Math.hypot(p.x - q.x, p.y - q.y); zoomAt((p.x + q.x) / 2, (p.y + q.y) / 2, d / pinch.d); pinch.d = d; return; }
+    if (drag) {
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) drag.moved = true;
+      const w = toWorld(e.clientX, e.clientY); drag.v.x = w.x; drag.v.y = w.y; heat(0.25);
+    } else if (pan) {
+      if (Math.hypot(e.clientX - pan.sx, e.clientY - pan.sy) > 4) pan.moved = true;
+      view.x = pan.x + e.clientX - pan.sx; view.y = pan.y + e.clientY - pan.sy; view.fit = false; glideTo = null; draw();
+    }
+  });
+  const up = e => {
+    ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null;
+    if (drag && !drag.moved) { const v = drag.v; v.type === 'tag' ? select(v.id) : tbRead(v.m.id); }
+    else if (pan && !pan.moved && tb.netSel) { tb.netSel = null; light(); showPanel(); }
+    drag = pan = null;
+  };
+  svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+  svg.addEventListener('pointerleave', () => { if (hover) { hover = null; light(); } });
+  svg.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  svg.addEventListener('keydown', e => {
+    const g = e.target.closest('.jr-net-n'), v = g && byId.get(g.dataset.id); if (!v || e.key !== 'Enter') return;
+    v.type === 'tag' ? select(v.id, true) : tbRead(v.m.id);
+  });
+
+  const btn = (label, title, fn) => h('button', { type: 'button', class: 'jr-net-btn', title, 'aria-label': title, onclick: fn }, label);
+  const tools = h('div', { class: 'jr-net-tools' },
+    btn('+', 'Näher', () => { const r = svg.getBoundingClientRect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, 1.3); }),
+    btn('−', 'Weiter weg', () => { const r = svg.getBoundingClientRect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, 1 / 1.3); }),
+    btn('⤢', 'Ganzes Netz zeigen', () => { view.fit = true; fit(); heat(0.06); }),
+    btn('↻', 'Neu anordnen', () => { tb.netPos = new Map(); view.fit = true; tbRender(); }),
+    btn(live ? '❚❚' : '▶', live ? 'Bewegung anhalten' : 'Bewegung einschalten', () => { tb.netLive = !live; store('mw-tb-netlive', tb.netLive ? '1' : '0'); tbRender(); }));
+  const legend = h('div', { class: 'jr-net-legend small muted' }, 'Farben: Themen-Gruppen (Tags, die oft zusammen vorkommen) · Punkt ziehen, Hintergrund schieben, Mausrad oder zwei Finger zoomen · Klick auf einen Tag zeigt seine Notizen',
+    withObjs ? h('span', {}, ' · ', h('span', { class: 'ln' }), ' [[Verknüpfung]]') : null);
+  const box = h('div', { class: 'jr-net-box' }, svg, tools, panel);
+  requestAnimationFrame(() => { const r = svg.getBoundingClientRect(); W = r.width; H = r.height; if (view.fit) fit(); draw(); light(); showPanel(); heat(alpha); });
+  return h('div', { class: 'jr-net' }, h('div', { class: 'jr-net-head' }, toggle, info), box, legend);
 }
 
 /* ---------- Volltextsuche: lädt die Objekte einmal (danach aus dem Zwischenspeicher) und durchsucht Titel, Text, Tags ---------- */
@@ -1301,7 +1427,7 @@ function tbDemo() {
 
 /* ---------- Bedienelemente verbinden (aus bind() in app.js) ---------- */
 function tbBind() {
-  try { const l = localStorage.getItem('mw-tb-layout'); tb.layout = l === 'raster' || l === 'netz' ? l : 'liste'; tb.netObjs = localStorage.getItem('mw-tb-netobj') === '1'; } catch { }
+  try { const l = localStorage.getItem('mw-tb-layout'); tb.layout = l === 'raster' || l === 'netz' ? l : 'liste'; tb.netObjs = localStorage.getItem('mw-tb-netobj') === '1'; tb.netLive = localStorage.getItem('mw-tb-netlive') !== '0'; } catch { }
   $('journalBtn').onclick = () => { tb.filter.kind = ''; tbOpenJournal(); };
   $('tbOpenBtn').onclick = () => { tb.filter.kind = 'notiz'; tbOpenJournal(); };
   $('jrBack').onclick = tbCloseJournal;
