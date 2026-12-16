@@ -755,7 +755,17 @@ function tbRender() {
   } else if (tb.layout === 'netz') {
     out.push(tbGraph(all));
   } else if (tb.layout === 'raster') {
-    out.push(h('div', { class: 'jr-grid' }, items.map(m => tbCard(m, true))));
+    // je Monat ein schmaler Streifen und darunter das Raster dieses Monats
+    let month = '', grid = null;
+    for (const m of items) {
+      const mk = m.date.slice(0, 7);
+      if (mk !== month) {
+        month = mk;
+        out.push(h('div', { class: 'jr-gridmonth' }, h('span', {}, fmtDate(parseDay(m.date), { month: 'long', year: 'numeric' })), h('i', {})));
+        out.push(grid = h('div', { class: 'jr-grid' }));
+      }
+      grid.append(tbCard(m, true));
+    }
   } else {
     let month = '', group = null;
     for (const m of items) {
@@ -807,15 +817,12 @@ function tbRenderCal() {
   }
   host.replaceChildren(
     h('div', { class: 'jr-cal-head' },
+      h('button', { type: 'button', class: 'jr-cal-today', title: 'Zum heutigen Tag springen', onclick: tbToday }, 'Heute'),
+      h('span', { class: 'spacer' }),
       h('button', { class: 'icon-btn', 'aria-label': 'Vormonat', onclick: () => { tb.month = new Date(y, mo - 1, 1); tbRenderCal(); } }, '‹'),
       h('button', { type: 'button', class: 'jr-cal-title', title: 'Alle Einträge dieses Monats zeigen', onclick: () => tbSetPeriod(dayKey(first).slice(0, 7)) }, fmtDate(first, { month: 'long', year: 'numeric' })),
       h('button', { class: 'icon-btn', 'aria-label': 'Nächster Monat', onclick: () => { tb.month = new Date(y, mo + 1, 1); tbRenderCal(); } }, '›')),
-    h('div', { class: 'jr-cal-grid' }, DAY_NAMES.map(n => h('span', { class: 'jr-cal-n' }, n)), cells),
-    (() => {   // ganzen Monat (mit den gewählten Filtern außer dem Tag) als eine OneNote-Seite
-      const mk = dayKey(first).slice(0, 7), f = tb.filter, tag = tbNorm(f.tag);
-      const items = tbLive().filter(m => m.date.slice(0, 7) === mk && (!f.kind || m.kind === f.kind) && (!tag || (m.tags || []).some(t => tbNorm(t) === tag)));
-      return items.length && state.account ? h('button', { class: 'linkish small jr-cal-on', title: 'Alle Einträge und Notizen dieses Monats als eine OneNote-Seite ausgeben', onclick: () => tbExportRange(items, true) }, 'Monat nach OneNote') : null;
-    })());
+    h('div', { class: 'jr-cal-grid' }, DAY_NAMES.map(n => h('span', { class: 'jr-cal-n' }, n)), cells));
 }
 function tbRenderTags() {
   const count = new Map();

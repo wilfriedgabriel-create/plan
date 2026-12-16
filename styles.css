@@ -361,6 +361,13 @@ body.jr-open .journal{position:fixed;inset:0;z-index:20;background:var(--bg);dis
 .jr-cal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 .jr-cal-head b{font-size:13.5px}
 .jr-cal-head .icon-btn{width:28px;height:28px;font-size:16px}
+.jr-cal-head{justify-content:flex-start;gap:0}
+.jr-cal-head .icon-btn{width:24px}
+.jr-cal-today{padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--surface-2);font-size:12px;font-weight:600;color:var(--accent-strong);margin-right:4px}
+.jr-cal-today:hover{border-color:var(--accent);background:var(--accent-soft)}
+.jr-gridmonth{display:flex;align-items:center;gap:10px;margin:18px 0 10px;font-size:11.5px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:var(--ink-3)}
+.jr-gridmonth:first-child{margin-top:2px}
+.jr-gridmonth i{flex:1;height:1px;background:var(--line)}
 .jr-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center}
 .jr-cal-n{font-size:11px;color:var(--ink-3);padding-bottom:2px}
 .jr-cal-d{padding:5px 0;border-radius:7px;font-size:12.5px;position:relative;font-variant-numeric:tabular-nums}
@@ -369,7 +376,6 @@ body.jr-open .journal{position:fixed;inset:0;z-index:20;background:var(--bg);dis
 .jr-cal-d.has::after{content:"";position:absolute;left:50%;bottom:2px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--accent)}
 .jr-cal-d.today{font-weight:700;color:var(--accent-strong)}
 .jr-pending{cursor:help}
-.jr-cal-on{display:block;margin:8px auto 0}
 .jr-cal-d.sel{background:var(--accent);color:var(--accent-ink)}.jr-cal-d.sel::after{background:var(--accent-ink)}
 .jr-tagcloud{display:flex;flex-wrap:wrap;gap:5px}
 .jr-tag{display:inline-flex;align-items:center;gap:2px;font-size:12.5px;padding:2px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent-strong);border:1px solid transparent;cursor:pointer;line-height:1.4}
@@ -568,7 +574,7 @@ button.linkish{padding:0;border:0;background:none;color:var(--accent-strong);tex
 .jr-net-legend .ln{width:16px;height:2px;background:#c9a227;display:inline-block;margin-left:8px}
 
 #jrToday{font-weight:600}
-.jr-cal-title{padding:2px 6px;border-radius:6px;font-weight:700;font-size:inherit;color:inherit}
+.jr-cal-title{white-space:nowrap;padding:2px 4px;font-size:13px;border-radius:6px;font-weight:700;color:inherit}
 .jr-cal-title:hover{background:var(--accent-soft);color:var(--accent-strong)}
 /* Archiv (Jahre, Monate), Jahresansicht, An diesem Tag */
 .jr-ar summary{display:flex;align-items:baseline;justify-content:space-between;cursor:pointer;list-style:none;margin-bottom:6px}
