@@ -153,7 +153,7 @@ async function login() {
   try {
     if (MOBILE) return await msalApp.loginRedirect({ scopes: SCOPES, extraScopesToConsent: [...WRITE_CAL, ...TB_SCOPES], prompt: 'select_account' });
     const r = await msalApp.loginPopup({ scopes: SCOPES, extraScopesToConsent: [...WRITE_CAL, ...TB_SCOPES], prompt: 'select_account' });
-    state.account = r.account; state.demo = false; tbReset(); setSignedIn(true); await refresh();
+    state.account = r.account; state.demo = false; tbReset(); setSignedIn(true); tbSharePending(); await refresh();
   } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); }
 }
 function setSignedIn(v) {
@@ -1129,7 +1129,7 @@ function demo() {
   state.tasks = [{ id: 'd1', title: 'Literatur sichten', dueDateTime: due(0) }, { id: 'd2', title: 'Folien überarbeiten', dueDateTime: due(2) }, { id: 'd3', title: 'Gutachten abschicken', dueDateTime: due(-1) }, { id: 'd4', title: 'Reisekosten einreichen', dueDateTime: due(9) }, { id: 'd5', title: 'Lektüreliste ergänzen' }].map(t => ({ ...t, listId: 'demo', listName: 'Aufgaben' }));
   $('addTaskBtn').disabled = false;
   tbReset(); tbLoad(false);
-  navigate(); status('Demomodus – es werden keine Kontodaten verwendet.');
+  navigate(); status('Demomodus – es werden keine Kontodaten verwendet.'); tbSharePending();
 }
 
 /* ---------- Rücksprung aus OneNote (…?eventId=… oder …?week=…) ---------- */
@@ -1202,6 +1202,7 @@ async function init() {
   loadWeather(); locate();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) locate(); });
   const q = new URLSearchParams(location.search), deep = { eventId: q.get('eventId'), week: q.get('week') };
+  tbShareTake(q);   // aus anderen Apps geteilter Text (Android „Teilen“) wird zur neuen Notiz
   if ((deep.eventId || deep.week) && await handDeepLinkToWindow(deep)) return;
   if (deep.week) { state.anchor = parseDay(deep.week); state.view = 'week'; }
   render();
@@ -1210,7 +1211,7 @@ async function init() {
   msalApp = new msal.PublicClientApplication({ auth: { clientId: C.clientId, authority: 'https://login.microsoftonline.com/consumers', redirectUri: C.redirectUri }, cache: { cacheLocation: 'localStorage' } });
   if (MOBILE) { try { await msalApp.handleRedirectPromise(); } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); } }
   const cached = msalApp.getAllAccounts();
-  if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); }
+  if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); tbSharePending(); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); }
   else status('Bitte mit Microsoft anmelden.', 'busy');
 }
 init();

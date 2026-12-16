@@ -1,8 +1,8 @@
 /* Wilfrieds Journal – Service Worker: hält die Oberfläche für den Start ohne Netz bereit.
    Immer zuerst aus dem Netz (damit Änderungen sofort ankommen), nur ohne Verbindung aus dem Zwischenspeicher.
    Daten (Graph, OneDrive, Wetter) laufen nicht hierüber. */
-const CACHE = 'wj-oberflaeche-1';
-const SHELL = ['./', 'index.html', 'app.js', 'tagebuch.js', 'styles.css', 'config.js', 'manifest.webmanifest', 'icon-64.png', 'icon-128.png',
+const CACHE = 'wj-oberflaeche-2';
+const SHELL = ['./', 'index.html', 'app.js', 'tagebuch.js', 'styles.css', 'config.js', 'manifest.webmanifest', 'icon-64.png', 'icon-128.png', 'icon-192.png', 'icon-512.png',
   'https://alcdn.msauth.net/browser/2.35.0/js/msal-browser.min.js'];
 
 self.addEventListener('install', e => {
@@ -18,7 +18,8 @@ self.addEventListener('fetch', e => {
   const own = u.origin === self.location.origin && !u.pathname.includes('/api/');
   if (!own && u.hostname !== 'alcdn.msauth.net') return;
   e.respondWith(fetch(r).then(res => {
-    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(r, copy)); }
+    if (res.ok && !u.search) {   // geteilte Texte (…?text=…) nicht zwischenspeichern
+      const copy = res.clone(); caches.open(CACHE).then(c => c.put(r, copy)); }
     return res;
   }).catch(() => caches.match(r, { ignoreSearch: true }).then(m => m || (r.mode === 'navigate' ? caches.match('index.html') : null)).then(m => m || Response.error())));
 });

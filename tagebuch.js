@@ -923,6 +923,23 @@ function tbRelated(o) {
 }
 
 /* ---------- Schreiben und Bearbeiten ---------- */
+/* ---------- Teilen aus anderen Apps (Android, installierte Web-App: share_target im Manifest) ---------- */
+const TB_SHARE = 'mw-share';
+function tbShareTake(q) {
+  if (!q.has('text') && !q.has('title') && !q.has('url')) return;
+  const title = (q.get('title') || '').trim(), text = (q.get('text') || '').trim(), url = (q.get('url') || '').trim();
+  const body = [text || title, url && !text.includes(url) ? url : ''].filter(Boolean).join('\n');
+  if (body) sessionStorage.setItem(TB_SHARE, JSON.stringify({ title: text && title && title !== text && !/^letterly$/i.test(title) ? title : '', text: body }));
+  history.replaceState(null, '', location.pathname);
+}
+function tbSharePending() {
+  let s = null; try { s = JSON.parse(sessionStorage.getItem(TB_SHARE) || 'null'); } catch { }
+  if (!s || (!state.account && !state.demo)) return;
+  sessionStorage.removeItem(TB_SHARE);
+  if (!tb.open) tbOpenJournal();
+  tbEdit(null, { kind: 'notiz', title: s.title, text: s.text });
+  status('Geteilter Text ist als neue Notiz geöffnet – prüfen und speichern.');
+}
 function tbDraftGet(o) {
   if (state.demo) return null;
   try {
@@ -952,6 +969,7 @@ function tbEdit(o, opts = {}) {
     event: o ? o.event || null : opts.event ? { id: opts.event.id, subject: opts.event.subject || '', when: tbTimeOf(opts.event) } : null,
     imgs: o ? o.images.map(i => ({ ...i })) : [], removed: []
   };
+  if (opts.text) ed.dirty = true;
   const date = src.date || opts.date || today;
   const time = src.time != null ? src.time : (date === today ? hhmm(now) : '');
   const hint = h('p', { class: 'dlg-hint' });
@@ -982,7 +1000,7 @@ function tbEdit(o, opts = {}) {
   const fTime = h('input', { type: 'time', value: time, 'aria-label': 'Uhrzeit', oninput: tbDirty });
   const fTitle = h('input', { class: 'jr-title-in', placeholder: 'Überschrift (optional)', 'aria-label': 'Überschrift', value: src.title || opts.title || '', oninput: tbDirty });
   const fText = h('textarea', { class: 'jr-text-in', rows: '8', placeholder: 'Was war heute? …  (#tag, [[Titel]] verknüpft, [ ] Aufgabe → To Do, **fett**, - Liste)', 'aria-label': 'Text', oninput: () => { tbGrow(fText); tbDirty(); renderSug(); } });
-  fText.value = src.text || '';
+  fText.value = [src.text, opts.text].filter(Boolean).join('\n\n');
   /* Verknüpfen: nach „[[“ erscheinen passende Titel */
   const sug = h('div', { class: 'jr-suggest hidden', role: 'listbox' });
   const linkCtx = () => { const pos = fText.selectionStart, m = fText.value.slice(0, pos).match(/\[\[([^\[\]\n]{0,60})$/); return m ? { q: m[1], start: pos - m[1].length } : null; };
