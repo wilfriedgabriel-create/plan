@@ -184,7 +184,7 @@ body.loading .calendar{opacity:.75;transition:opacity .2s}
 .left{display:none}
 .diary-card{display:none}
 body[data-view="day"] .layout{grid-template-columns:minmax(260px,340px) minmax(0,1fr) 340px}
-body[data-view="day"] .left{display:flex;flex-direction:column;gap:14px;min-height:0;overflow-y:auto;scrollbar-width:thin;padding-bottom:2px}
+body[data-view="day"] .left{display:flex;flex-direction:column;gap:12px;min-height:0;overflow-y:auto;scrollbar-width:thin;padding-bottom:2px}
 body[data-view="day"] .diary-card{display:block}
 body[data-view="day"] .focus-card{display:none}
 body[data-view="day"] .onenote-card:has(.selection.muted){display:none}
@@ -220,11 +220,28 @@ body[data-view="day"] .onenote-card:has(.selection.muted){display:none}
 .astro-card{flex:0 0 auto}
 .astro{font-size:13px;line-height:1.5}
 .astro p{margin:0;color:var(--ink-2)}
-.chart{display:block;width:100%;max-width:clamp(125px,calc(100vh - 735px),300px);height:auto;margin:0 auto}   /* kleiner, damit der Seelenkalender ganz sichtbar bleibt */
-.astro-card .card-head{margin-bottom:2px}
-.astro-card .source{margin-top:4px}
-#clockTime{display:inline-flex;align-items:center;gap:7px}
-#clockTime .ph{font-family:"Segoe UI Symbol","Noto Sans Symbols 2",sans-serif;font-size:16px;color:var(--accent-strong);cursor:help;line-height:1}
+.chart{display:block;width:100%;height:auto;margin:0 auto}
+/* Astro-Uhr: Horoskop links so groß wie möglich, rechts Uhrzeit, Planetenstunde und Werkstatt-Knopf;
+   die Größe richtet sich nach der Fensterhöhe, damit der Seelenkalender ganz sichtbar bleibt. */
+.astro-card{display:grid;grid-template-columns:clamp(140px,calc(100vh - 674px),200px) minmax(0,1fr);grid-template-areas:"chart head" "chart info" "chart link";grid-template-rows:auto 1fr auto;column-gap:12px;align-items:start}
+.astro-card .card-head{grid-area:head;flex-direction:column;align-items:flex-start;gap:2px;margin:0}
+.astro-card{padding:10px 14px 10px 10px!important}
+.astro-card #clockTime{white-space:nowrap;font-size:21px;font-weight:600;color:var(--ink);letter-spacing:-.3px}
+.astro-card .astro{grid-area:chart;align-self:center}
+.astro-info{grid-area:info;display:flex;flex-direction:column;gap:6px;margin-top:10px;font-size:12.5px;color:var(--ink-2)}
+.astro-info .ph{display:flex;align-items:center;gap:8px;cursor:help}
+.astro-info .ph-g{font-family:"Segoe UI Symbol","Noto Sans Symbols 2",sans-serif;font-size:24px;line-height:1;color:var(--accent-strong);flex:none}
+.astro-info .ph{align-items:flex-start}
+.astro-info .ph b{display:block;font-size:12.5px;color:var(--ink);word-break:break-word}
+.astro-info .ph small{font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.astro-place{font-size:11.5px;color:var(--ink-3)}
+.astro-card .source{grid-area:link;margin-top:6px;text-align:left}
+@media (min-height:1000px){   /* hohe Fenster: Horoskop über die ganze Breite */
+  .astro-card{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"head head" "chart chart" "info link";grid-template-rows:auto auto auto}
+  .astro-card .card-head{flex-direction:row;align-items:center;justify-content:space-between;width:100%;margin-bottom:6px}
+  .astro-card .chart{max-width:300px}
+  .astro-card .source{align-self:end}
+}
 .chart text{text-anchor:middle;dominant-baseline:central;fill:var(--ink);font-size:9px}
 .chart line,.chart circle{fill:none;stroke:var(--line)}
 .chart .c-ring{fill:var(--surface-2)}.chart .c-inner{fill:var(--surface)}

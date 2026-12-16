@@ -725,8 +725,13 @@ function loadAstro() {
   const now = new Date(); box.innerHTML = chartSvg(now, pl); host.className = 'astro';
   const svg = box.firstChild; svg.querySelector('title') || svg.prepend(Object.assign(document.createElementNS('http://www.w3.org/2000/svg', 'title'), { textContent: pl ? 'Horoskop des Augenblicks – Aszendent und Häuser für ' + pl.name : 'Horoskop des Augenblicks' }));
   host.replaceChildren(svg, ...(pl ? [] : [h('p', { class: 'small chart-note' }, 'Für Aszendent und Häuser die Standortfreigabe erlauben oder oben beim Wetter einen Ort wählen.')]));
-  const ph = planetHour(now, pl);
-  $('clockTime').replaceChildren(fmtTime(now) + ' Uhr', ph ? h('span', { class: 'ph', title: `Planetenstunde: ${PLANETS[ph.k][1]} (${ph.n}. ${ph.night ? 'Nacht' : 'Tages'}stunde, ${fmtTime(ph.from)} – ${fmtTime(ph.to)})` }, PLANETS[ph.k][0] + '\uFE0E') : '');
+  const ph = planetHour(now, pl), hourName = k => k === 'su' ? 'Sonnenstunde' : PLANETS[k][1] + 'stunde';
+  $('clockTime').textContent = fmtTime(now);
+  $('astroInfo').replaceChildren(
+    ph ? h('div', { class: 'ph', title: `Planetenstunde: ${PLANETS[ph.k][1]} – ${ph.n}. ${ph.night ? 'Nacht' : 'Tages'}stunde` },
+      h('span', { class: 'ph-g' }, PLANETS[ph.k][0] + '\uFE0E'),
+      h('span', {}, h('b', {}, hourName(ph.k)), h('small', {}, `${fmtTime(ph.from)} – ${fmtTime(ph.to)}`))) : '',
+    pl ? h('div', { class: 'astro-place', title: 'Aszendent und Häuser für diesen Ort' }, 'AC für ' + pl.name) : '');
   clockTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadAstro(); else dayCardsFor = null; }, 60000);
 }
 // Planetenstunde: Tag und Nacht (Sonnenaufgang bis -untergang und umgekehrt) in je 12 gleiche Stunden,
