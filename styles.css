@@ -42,7 +42,7 @@ input::placeholder,textarea::placeholder{color:var(--ink-3)}
 textarea{width:100%;resize:none;line-height:1.5}
 
 /* ---------- Grundgerüst ---------- */
-.app{height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr)}
+.app{height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
 .topbar{display:flex;align-items:center;gap:14px;padding:14px 22px 12px;flex-wrap:wrap}
 .brand h1{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-size:22px;font-weight:700;letter-spacing:-.3px}
 .period{font-size:13px;color:var(--ink-2);min-width:230px;font-variant-numeric:tabular-nums}
@@ -306,7 +306,7 @@ body.phone .calendar-card{min-height:0}
 @media (max-width:1200px){body[data-view="day"] .layout{grid-template-columns:minmax(230px,280px) minmax(0,1fr) 300px}}
 @media (max-width:980px){
   .app{height:auto;min-height:100vh}
-  .layout,body[data-view="day"] .layout{grid-template-columns:1fr}
+  .layout,body[data-view="day"] .layout{grid-template-columns:minmax(0,1fr)}   /* lange Titel dürfen die Seite nicht verbreitern */
   body[data-view="day"] .left{overflow:visible}
   .calendar-card{min-height:520px}
   .side{overflow:visible}
@@ -319,7 +319,7 @@ body.phone .calendar-card{min-height:0}
 /* ---------- Tagebuch ---------- */
 .tb-day{display:flex;flex-direction:column;gap:4px}
 .tb-day:empty{display:none}
-.tb-day-item{display:flex;gap:8px;align-items:baseline;text-align:left;padding:6px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line-soft)}
+.tb-day-item{min-width:0;display:flex;gap:8px;align-items:baseline;text-align:left;padding:6px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line-soft)}
 .tb-day-item:hover{border-color:var(--accent);background:var(--accent-soft)}
 .tb-day-time{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums;min-width:36px}
 .tb-day-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
