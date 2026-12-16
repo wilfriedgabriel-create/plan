@@ -535,6 +535,7 @@ function openExternal(url) {
 }
 function openApp(name) {
   if (HOST) return HOST.postMessage('app:' + name);
+  if (name === 'horoskop') return status('Die Horoskop-Werkstatt lässt sich nur aus dem Windows-Fenster öffnen.', 'error');
   if (name === 'capacities') { location.href = 'capacities://'; return; }
   if (name === 'outlook') window.open('https://outlook.live.com/calendar/', '_blank', 'noopener'); else location.href = 'onenote:';
 }
@@ -721,10 +722,27 @@ function renderSeelen() {
 let clockTimer = null;
 function loadAstro() {
   const host = $('astro'), pl = store.data.prefs.place, box = h('div'); clearTimeout(clockTimer);
-  box.innerHTML = chartSvg(new Date(), pl); host.className = 'astro';
-  host.replaceChildren(box.firstChild, h('p', { class: 'small chart-note' }, pl ? 'Aszendent und Häuser für ' + pl.name : 'Für Aszendent und Häuser die Standortfreigabe erlauben oder oben beim Wetter einen Ort wählen.'));
-  $('clockTime').textContent = fmtTime(new Date()) + ' Uhr';
+  const now = new Date(); box.innerHTML = chartSvg(now, pl); host.className = 'astro';
+  const svg = box.firstChild; svg.querySelector('title') || svg.prepend(Object.assign(document.createElementNS('http://www.w3.org/2000/svg', 'title'), { textContent: pl ? 'Horoskop des Augenblicks – Aszendent und Häuser für ' + pl.name : 'Horoskop des Augenblicks' }));
+  host.replaceChildren(svg, ...(pl ? [] : [h('p', { class: 'small chart-note' }, 'Für Aszendent und Häuser die Standortfreigabe erlauben oder oben beim Wetter einen Ort wählen.')]));
+  const ph = planetHour(now, pl);
+  $('clockTime').replaceChildren(fmtTime(now) + ' Uhr', ph ? h('span', { class: 'ph', title: `Planetenstunde: ${PLANETS[ph.k][1]} (${ph.n}. ${ph.night ? 'Nacht' : 'Tages'}stunde, ${fmtTime(ph.from)} – ${fmtTime(ph.to)})` }, PLANETS[ph.k][0] + '\uFE0E') : '');
   clockTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadAstro(); else dayCardsFor = null; }, 60000);
+}
+// Planetenstunde: Tag und Nacht (Sonnenaufgang bis -untergang und umgekehrt) in je 12 gleiche Stunden,
+// Herrscher in chaldäischer Folge, die erste Tagesstunde gehört dem Planeten des Wochentags.
+const CHALDEAN = ['sa', 'ju', 'ma', 'su', 've', 'me', 'mo'], DAY_RULER = ['su', 'mo', 'ma', 'me', 'ju', 've', 'sa'];
+function planetHour(now, pl) {
+  if (!pl) return null;
+  const today = startOfDay(now), s = riseSet.sun(today, pl.lat, pl.lon); if (!s.rise || !s.set) return null;
+  let start, end, night = true, base = today;
+  if (now >= s.rise && now < s.set) { start = s.rise; end = s.set; night = false; }
+  else if (now < s.rise) { const y = riseSet.sun(addDays(today, -1), pl.lat, pl.lon); start = y.set; end = s.rise; base = addDays(today, -1); }
+  else { const t = riseSet.sun(addDays(today, 1), pl.lat, pl.lon); start = s.set; end = t.rise; }
+  if (!start || !end) return null;
+  const len = (end - start) / 12, i = Math.max(0, Math.min(11, Math.floor((now - start) / len)));
+  const k = CHALDEAN[(CHALDEAN.indexOf(DAY_RULER[base.getDay()]) + i + (night ? 12 : 0)) % 7];
+  return { k, n: i + 1, night, from: new Date(+start + i * len), to: new Date(+start + (i + 1) * len) };
 }
 // Horoskop des Augenblicks – Tierkreis, Planeten und Aspekte, dazu Aszendent, MC und gleich große Häuser
 // für den Wetter-Ort (Aszendent links). Ohne Ort steht 0° Widder links, Achsen und Häuser entfallen.
@@ -1137,7 +1155,7 @@ function bind() {
   $('prevBtn').onclick = () => shift(-1); $('nextBtn').onclick = () => shift(1); $('todayBtn').onclick = goToday;
   $('viewDayBtn').onclick = () => setView('day'); $('diaryBtn').onclick = diaryPage;
   $('weather').onclick = chooseWeatherPlace;
-  $('astroOpenBtn').onclick = () => openExternal('https://upastrology.com/de/dashboard');
+  $('astroOpenBtn').onclick = () => openApp('horoskop');
   $('viewWeekBtn').onclick = () => setView('week'); $('viewMonthBtn').onclick = () => setView('month');
   $('taskForm').addEventListener('submit', addTask);
   $('eventForm').addEventListener('submit', saveEventDialog);

@@ -220,7 +220,11 @@ body[data-view="day"] .onenote-card:has(.selection.muted){display:none}
 .astro-card{flex:0 0 auto}
 .astro{font-size:13px;line-height:1.5}
 .astro p{margin:0;color:var(--ink-2)}
-.chart{display:block;width:100%;max-width:320px;height:auto;margin:0 auto}
+.chart{display:block;width:100%;max-width:clamp(125px,calc(100vh - 735px),300px);height:auto;margin:0 auto}   /* kleiner, damit der Seelenkalender ganz sichtbar bleibt */
+.astro-card .card-head{margin-bottom:2px}
+.astro-card .source{margin-top:4px}
+#clockTime{display:inline-flex;align-items:center;gap:7px}
+#clockTime .ph{font-family:"Segoe UI Symbol","Noto Sans Symbols 2",sans-serif;font-size:16px;color:var(--accent-strong);cursor:help;line-height:1}
 .chart text{text-anchor:middle;dominant-baseline:central;fill:var(--ink);font-size:9px}
 .chart line,.chart circle{fill:none;stroke:var(--line)}
 .chart .c-ring{fill:var(--surface-2)}.chart .c-inner{fill:var(--surface)}
