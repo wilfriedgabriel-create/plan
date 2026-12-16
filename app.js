@@ -1,5 +1,5 @@
 'use strict';
-/* Wilfrieds Plan – Dashboard für Outlook-Kalender, Microsoft To Do und OneNote (v5) */
+/* Wilfrieds Journal – Dashboard für Outlook-Kalender, Microsoft To Do und OneNote (v5) */
 
 const C = window.MEINE_WOCHE_CONFIG;
 const G = 'https://graph.microsoft.com/v1.0';
@@ -581,7 +581,7 @@ async function createPageForEvent() {
   const s = evStart(e), when = e.isAllDay ? fmtDate(s) + ' (ganztägig)' : s.toLocaleString('de-DE', { dateStyle: 'full', timeStyle: 'short' });
   // Seitentitel in OneNote: „Betreff - Datum“, z. B. „EW 2 - 29.11.2026“.
   const title = `${e.subject || '(Ohne Titel)'} - ${s.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}`;
-  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${new Date().toISOString()}" /></head><body><h1>${esc(e.subject)}</h1><p><b>Datum:</b> ${esc(when)}</p><p><b>Ort:</b> ${esc(e.location?.displayName || '')}</p><p><a href="${esc(backlink({ eventId: e.id }))}">Zurück zum Dashboard „Wilfrieds Plan“</a></p><h2>Vorbereitung</h2><p>Leitfrage:</p><p>Literatur und Materialien:</p><h2>Notizen</h2><p></p><h2>Aufgaben und Nachbereitung</h2><p></p></body></html>`;
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${new Date().toISOString()}" /></head><body><h1>${esc(e.subject)}</h1><p><b>Datum:</b> ${esc(when)}</p><p><b>Ort:</b> ${esc(e.location?.displayName || '')}</p><p><a href="${esc(backlink({ eventId: e.id }))}">Zurück zum Dashboard „Wilfrieds Journal“</a></p><h2>Vorbereitung</h2><p>Leitfrage:</p><p>Literatur und Materialien:</p><h2>Notizen</h2><p></p><h2>Aufgaben und Nachbereitung</h2><p></p></body></html>`;
   $('createPageBtn').disabled = true;
   try {
     const link = pageLink(await createPage(sectionId, html));
@@ -635,7 +635,7 @@ async function weekPage() {
   const inWeek = state.events.filter(e => evStart(e) < to && evEnd(e) >= from);
   const items = inWeek.map(e => `<li>${esc(e.subject)} – ${esc(e.isAllDay ? fmtDate(evStart(e), { weekday: 'short', day: '2-digit', month: '2-digit' }) + ', ganztägig' : evStart(e).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</li>`).join('');
   const focus = esc($('focus').value).replace(/\n/g, '<br />');
-  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title></head><body><h1>${esc(title)}</h1><p><a href="${esc(backlink({ week: k }))}">Zurück zum Dashboard „Wilfrieds Plan“</a></p><h2>Wochenfokus</h2><p>${focus}</p><h2>Termine</h2><ul>${items || '<li></li>'}</ul><h2>Gedanken und Beobachtungen</h2><p></p><h2>Wochenrückblick</h2><p></p></body></html>`;
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title></head><body><h1>${esc(title)}</h1><p><a href="${esc(backlink({ week: k }))}">Zurück zum Dashboard „Wilfrieds Journal“</a></p><h2>Wochenfokus</h2><p>${focus}</p><h2>Termine</h2><ul>${items || '<li></li>'}</ul><h2>Gedanken und Beobachtungen</h2><p></p><h2>Wochenrückblick</h2><p></p></body></html>`;
   $('weekPageBtn').disabled = true;
   try {
     const link = pageLink(await createPage(target.id, html));
@@ -721,7 +721,7 @@ let clockTimer = null;
 function loadAstro() {
   const host = $('astro'), pl = store.data.prefs.place, box = h('div'); clearTimeout(clockTimer);
   box.innerHTML = chartSvg(new Date(), pl); host.className = 'astro';
-  host.replaceChildren(box.firstChild, h('p', { class: 'small chart-note' }, pl ? 'Aszendent und Häuser für ' + pl.name : 'Für Aszendent und Häuser oben beim Wetter einen Ort wählen.'));
+  host.replaceChildren(box.firstChild, h('p', { class: 'small chart-note' }, pl ? 'Aszendent und Häuser für ' + pl.name : 'Für Aszendent und Häuser die Standortfreigabe erlauben oder oben beim Wetter einen Ort wählen.'));
   $('clockTime').textContent = fmtTime(new Date()) + ' Uhr';
   clockTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadAstro(); else dayCardsFor = null; }, 60000);
 }
@@ -1032,7 +1032,7 @@ function wmo(c) {
 let weatherTimer = null;
 async function loadWeather() {
   const el = $('weather'), pl = store.data.prefs.place; clearTimeout(weatherTimer);
-  if (!pl) { el.replaceChildren('Wetter: Ort wählen'); el.title = 'Klicken, um den Ort für das Wetter festzulegen'; return; }
+  if (!pl) { el.replaceChildren('Wetter: Ort wählen'); el.title = 'Klicken, um den Ort festzulegen (oder Standortfreigabe erlauben)'; return; }
   weatherTimer = setTimeout(loadWeather, 30 * 6e4);
   try {
     const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${pl.lat}&longitude=${pl.lon}&current=temperature_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`);
@@ -1044,13 +1044,42 @@ async function loadWeather() {
   } catch { el.replaceChildren('Wetter nicht verfügbar'); el.title = 'Klicken, um den Ort zu ändern'; }
 }
 async function chooseWeatherPlace() {
-  const q = prompt('Ort für die Wetteranzeige:', store.data.prefs.place?.name || '');
-  if (!q || !q.trim()) return;
+  const pr = store.data.prefs, q = prompt('Ort für Wetter und Astro-Uhr.\nLeer lassen = aktueller Standort (GPS).', pr.placeGps === false ? pr.place?.name || '' : '');
+  if (q === null) return;
+  if (!q.trim()) { pr.placeGps = true; store.save(); if (!await locate(0)) status('Der Standort ist nicht verfügbar – Standortfreigabe prüfen.', 'error'); return; }
   try {
     const j = await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q.trim())}&count=1&language=de`)).json(), g = j.results && j.results[0];
     if (!g) return status(`Der Ort „${q.trim()}“ wurde nicht gefunden.`, 'error');
-    store.data.prefs.place = { name: g.name, lat: g.latitude, lon: g.longitude }; store.save(); loadWeather();
+    pr.placeGps = false; pr.place = { name: g.name, lat: g.latitude, lon: g.longitude }; store.save(); placeChanged();
   } catch { status('Die Ortssuche ist gerade nicht erreichbar.', 'error'); }
+}
+// Aktueller Standort per GPS für Wetter, Astro-Uhr und Tagebuch. prefs.placeGps === false heißt: fester Ort gewählt.
+// Der Ortsname kommt von BigDataCloud (kostenlose Rückwärtssuche ohne Schlüssel); ohne Antwort „Aktueller Standort“.
+function placeChanged() { loadWeather(); if (store.remote && state.view === 'day') loadAstro(); }
+function geoPosition(maxAge) {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error('Kein Standortdienst'));
+    navigator.geolocation.getCurrentPosition(p => res(p.coords), rej, { enableHighAccuracy: false, timeout: 15000, maximumAge: maxAge ?? 10 * 6e4 });
+  });
+}
+async function placeName(lat, lon) {
+  try {
+    const j = await (await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=de`)).json();
+    return j.city || j.locality || j.principalSubdivision || '';
+  } catch { return ''; }
+}
+let locating = null;
+function locate(maxAge) {   // aktueller Ort oder null (kein GPS, abgelehnt, fester Ort)
+  if (store.data.prefs.placeGps === false) return Promise.resolve(null);
+  return locating || (locating = (async () => {
+    try {
+      const c = await geoPosition(maxAge), lat = +c.latitude.toFixed(4), lon = +c.longitude.toFixed(4), old = store.data.prefs.place;
+      if (old && old.gps && Math.hypot(lat - old.lat, (lon - old.lon) * Math.cos(lat * Math.PI / 180)) * 111 < 1) return old;   // unter 1 km: alles bleibt
+      const name = await placeName(lat, lon) || 'Aktueller Standort';
+      store.data.prefs.place = { name, lat, lon, gps: true }; store.save(); placeChanged();
+      return store.data.prefs.place;
+    } catch { return null; } finally { setTimeout(() => { locating = null; }, 0); }
+  })());
 }
 
 /* ---------- Demo ---------- */
@@ -1095,7 +1124,7 @@ async function handDeepLinkToWindow(p) {
   try {
     const r = await fetch('/api/activate', { method: 'POST', headers: { 'X-MeineWoche': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
     if (!r.ok) return false;
-    document.body.replaceChildren(h('div', { class: 'handoff' }, h('h1', {}, 'Wilfrieds Plan'), h('p', {}, 'Im Fenster „Wilfrieds Plan“ geöffnet. Dieser Tab kann geschlossen werden.')));
+    document.body.replaceChildren(h('div', { class: 'handoff' }, h('h1', {}, 'Wilfrieds Journal'), h('p', {}, 'Im Fenster „Wilfrieds Journal“ geöffnet. Dieser Tab kann geschlossen werden.')));
     window.close(); // Ein frisch von OneNote geöffneter Tab darf sich selbst schließen.
     return true;
   } catch { return false; }
@@ -1121,7 +1150,7 @@ function bind() {
   $('createPageBtn').onclick = createPageForEvent; $('weekPageBtn').onclick = weekPage;
   $('openPageBtn').onclick = async () => { const l = store.data.links[state.selectedId]; if (l) await openEventNote(selectedEvent(), l); };
   $('focus').addEventListener('input', focusChanged);
-  $('openOutlookBtn').onclick = () => openApp('outlook'); $('openOneNoteBtn').onclick = () => openApp('onenote'); $('openCapacitiesBtn').onclick = () => openApp('capacities');
+  $('openOutlookBtn').onclick = () => openApp('outlook'); $('openOneNoteBtn').onclick = () => openApp('onenote');
   $('status').onclick = () => status('');
   tbBind();
   document.addEventListener('keydown', e => {
@@ -1144,7 +1173,8 @@ async function init() {
   await store.init();
   document.body.classList.toggle('web', !store.remote);   // ohne Desktop-Programm (Handy, Web): Astro-Uhr und Seelenkalender ausblenden
   document.body.classList.toggle('phone', MOBILE);        // Handy: nur Tagesansicht als Liste
-  loadWeather();
+  loadWeather(); locate();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) locate(); });
   const q = new URLSearchParams(location.search), deep = { eventId: q.get('eventId'), week: q.get('week') };
   if ((deep.eventId || deep.week) && await handDeepLinkToWindow(deep)) return;
   if (deep.week) { state.anchor = parseDay(deep.week); state.view = 'week'; }

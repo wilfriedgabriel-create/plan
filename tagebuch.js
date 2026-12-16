@@ -1,5 +1,5 @@
 'use strict';
-/* Wilfrieds Plan – Tagebuch: Einträge, Notizen und Bilder als Einzelobjekte im OneDrive-App-Ordner
+/* Wilfrieds Journal – Tagebuch: Einträge, Notizen und Bilder als Einzelobjekte im OneDrive-App-Ordner
    Ablage (OneDrive › Apps › <Name der App> › tagebuch):
      index.json            Verzeichnis aller Objekte (Datum, Titel, Auszug, Tags, Bild-Kennungen) – für die schnelle Zeitleiste
      objekte/<id>.json     ein Objekt mit vollem Text
@@ -15,7 +15,8 @@ const tb = {
   open: false, jrPushed: false, dlgPushed: false,
   index: { v: 1, items: {} }, etag: null, loaded: false, loadingP: null,
   filter: { kind: '', tag: '', q: '', day: '' }, layout: 'liste', month: null, shown: 40,
-  urls: new Map(), objs: new Map(), ed: null, demo: null, rec: null
+  urls: new Map(), objs: new Map(), ed: null, demo: null, rec: null,
+  ft: new Map(), ftQ: '', ftHits: new Map(), ftState: null   // Volltext: Texte, Treffer mit Ausschnitt, Fortschritt
 };
 
 /* ---------- Zwischenspeicher im Browser (IndexedDB): Verzeichnis, Objekte, Bilder ---------- */
@@ -151,7 +152,7 @@ async function tbLoad(interactive) {
   return tb.loadingP;
 }
 function tbReset() {
-  tb.index = { v: 1, items: {} }; tb.etag = null; tb.loaded = false; tb.demo = null; tb.objs.clear();
+  tb.index = { v: 1, items: {} }; tb.etag = null; tb.loaded = false; tb.demo = null; tb.objs.clear(); tb.ft.clear(); tb.ftHits = new Map(); tbFtRun++;
   tb.urls.forEach(p => p.then(u => u && URL.revokeObjectURL(u), () => { })); tb.urls.clear();
   tbRefreshViews();
 }
@@ -211,28 +212,43 @@ function tbTagsOf(tags, text) {
   for (const m of String(text || '').matchAll(tbTagRe)) add(m[2]);
   return out;
 }
-const tbExcerpt = t => String(t || '').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
-const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, updated: o.updated });
+const tbLinkRe = /\[\[([^\[\]\n]{1,80})\]\]/g;   // [[Titel]] verweist auf ein anderes Objekt
+const tbNorm = t => String(t || '').trim().toLowerCase();
+const tbRefsOf = text => [...new Set([...String(text || '').matchAll(tbLinkRe)].map(m => tbNorm(m[1])))];
+function tbFindByTitle(t) {
+  t = tbNorm(t); if (!t) return null;
+  return tbLive().filter(m => tbNorm(m.title) === t).sort((a, b) => b.date.localeCompare(a.date))[0] || null;
+}
+const tbTitleOf = m => m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind];
+const tbExcerpt = t => String(t || '').replace(tbLinkRe, '$1').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
+const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), updated: o.updated });
 const tbLive = () => Object.values(tb.index.items).filter(m => !m.deleted);
 function tbShortDate(k) { const d = parseDay(k); return fmtDate(d, d.getFullYear() === new Date().getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }); }
 const tbLongDate = k => fmtDate(parseDay(k), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const tbUnesc = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+function tbOpenLink(t) {
+  const m = tbFindByTitle(t);
+  if (m) return tbRead(m.id);
+  if (confirm(`„${t}“ gibt es noch nicht. Als neue Notiz anlegen?`)) tbEdit(null, { kind: 'notiz', title: t.trim() });
+}
 function tbRich(text) {
   const inline = s => esc(s)
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
-    .replace(tbTagRe, '$1<button type="button" class="jr-tag" data-tag="$2">#$2</button>');
+    .replace(tbTagRe, '$1<button type="button" class="jr-tag" data-tag="$2">#$2</button>')
+    .replace(tbLinkRe, (_, t) => { const raw = tbUnesc(t); return `<button type="button" class="jr-link${tbFindByTitle(raw) ? '' : ' missing'}" data-link="${t}" title="${tbFindByTitle(raw) ? 'Öffnen' : 'Gibt es noch nicht – anlegen'}">${t}</button>`; });
   return String(text || '').split(/\n{2,}/).map(block => {
     const lines = block.split('\n');
     if (lines.every(l => /^\s*[-•*]\s+/.test(l))) return '<ul>' + lines.map(l => '<li>' + inline(l.replace(/^\s*[-•*]\s+/, '')) + '</li>').join('') + '</ul>';
     return '<p>' + lines.map(inline).join('<br>') + '</p>';
   }).join('');
 }
-async function tbWeatherNow() {
-  const pl = store.data.prefs.place; if (!pl) return null;
+async function tbWeatherNow() {   // Wetter am aktuellen Standort (GPS), sonst am eingestellten Ort
+  const pl = (await locate(5 * 6e4)) || store.data.prefs.place; if (!pl) return null;
   try {
     const j = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${pl.lat}&longitude=${pl.lon}&current=temperature_2m,weather_code&timezone=auto`)).json();
     const [icon, text] = wmo(j.current.weather_code);
-    return { icon, text, temp: Math.round(j.current.temperature_2m), place: pl.name };
+    return { icon, text, temp: Math.round(j.current.temperature_2m), place: pl.name, lat: pl.lat, lon: pl.lon };
   } catch { return null; }
 }
 const tbWx = w => w ? `${w.icon} ${w.temp}°` : '';
@@ -275,12 +291,48 @@ function tbPop() {
   if (tb.open && tb.jrPushed) { tb.jrPushed = false; tbHide(); }
 }
 
+/* ---------- Volltextsuche: lädt die Objekte einmal (danach aus dem Zwischenspeicher) und durchsucht Titel, Text, Tags ---------- */
+let tbFtRun = 0, tbFtTimer = null, tbFtPaint = null;
+async function tbFtText(m) {
+  const c = tb.ft.get(m.id); if (c && c.u === m.updated) return c;
+  const o = await tbGetObj(m.id), t = [o.title, String(o.text || '').replace(tbLinkRe, '$1'), (o.tags || []).map(x => '#' + x).join(' ')].filter(Boolean).join('\n');
+  const e = { u: m.updated, t, l: t.toLowerCase() }; tb.ft.set(m.id, e); return e;
+}
+function tbSearch(q) {
+  clearTimeout(tbFtTimer);
+  tb.filter.q = q; tb.shown = 40;
+  const n = q.trim().toLowerCase(), run = ++tbFtRun;
+  tb.ftQ = n; tb.ftHits = new Map(); tb.ftState = null; tbRender();
+  if (n.length < 2) return;
+  tbFtTimer = setTimeout(async () => {
+    const todo = tbLive(), st = tb.ftState = { done: 0, total: todo.length };
+    const paint = () => { if (!tbFtPaint) tbFtPaint = setTimeout(() => { tbFtPaint = null; if (run === tbFtRun) tbRender(); }, 250); };
+    const worker = async () => {
+      while (todo.length && run === tbFtRun) {
+        const m = todo.shift();
+        try {
+          const e = await tbFtText(m), i = e.l.indexOf(n);
+          let b = Math.max(0, i - 70); if (b > 0) { const sp = e.t.indexOf(' ', b); if (sp >= 0 && sp < i) b = sp + 1; }
+          if (i >= 0) { tb.ftHits.set(m.id, { pre: (b > 0 ? '… ' : '') + e.t.slice(b, i), hit: e.t.slice(i, i + n.length), post: e.t.slice(i + n.length, i + n.length + 140) }); paint(); }
+        } catch { }
+        st.done++;
+      }
+    };
+    await Promise.all([0, 1, 2, 3].map(worker));
+    if (run === tbFtRun) { clearTimeout(tbFtPaint); tbFtPaint = null; tbRender(); }
+  }, 300);
+}
+function tbSnippet(m) {
+  const s = tb.filter.q.trim() && tb.ftQ === tb.filter.q.trim().toLowerCase() && tb.ftHits.get(m.id); if (!s) return null;
+  return h('p', { class: 'jr-excerpt jr-snip' }, s.pre, h('mark', {}, s.hit), s.post);
+}
+
 /* ---------- Zeitleiste ---------- */
 function tbItems() {
   const f = tb.filter, q = f.q.trim().toLowerCase(), tag = f.tag.toLowerCase();
   return tbLive().filter(m => (!f.kind || m.kind === f.kind) && (!f.day || m.date === f.day)
     && (!tag || (m.tags || []).some(t => t.toLowerCase() === tag))
-    && (!q || [m.title, m.excerpt, ...(m.tags || [])].join(' ').toLowerCase().includes(q)))
+    && (!q || [m.title, m.excerpt, ...(m.tags || [])].join(' ').toLowerCase().includes(q) || (tb.ftQ === q && tb.ftHits.has(m.id))))
     .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
 }
 function tbTagBtn(t) {
@@ -293,17 +345,23 @@ function tbFilterTag(t) {
 }
 function tbCard(m, cover) {
   const imgs = m.thumbs || [];
-  return h('article', { class: 'jr-card ' + m.kind, tabindex: '0', onclick: () => tbRead(m.id), onkeydown: e => { if (e.key === 'Enter') tbRead(m.id); } },
-    cover && imgs[0] ? h('img', { class: 'jr-cover', 'data-img': imgs[0] + '-k.jpg', alt: '' }) : null,
+  const art = (...c) => h('article', { class: 'jr-card ' + m.kind + (cover && imgs[0] ? ' has-img' : ''), tabindex: '0', onclick: () => tbRead(m.id), onkeydown: e => { if (e.key === 'Enter') tbRead(m.id); } }, ...c);
+  // Raster: Einträge als breite Karte (Bild links, Text rechts), Notizen quadratisch
+  if (cover) return art(imgs[0] ? h('img', { class: 'jr-cover', 'data-img': imgs[0] + '-k.jpg', alt: '' }) : null, h('div', { class: 'jr-card-txt' }, ...tbCardText(m, true)));
+  return art(...tbCardText(m, false));
+}
+function tbCardText(m, cover) {
+  const imgs = m.thumbs || [];
+  return [
     h('div', { class: 'jr-meta' },
       h('span', { class: 'jr-kind' }, TB_KIND[m.kind] || m.kind),
       cover ? h('span', {}, tbShortDate(m.date)) : null,
       m.time ? h('span', {}, m.time) : null,
       m.weather ? h('span', { title: tbWxTitle(m.weather) }, tbWx(m.weather)) : null),
     m.title ? h('h3', {}, m.title) : null,
-    m.excerpt ? h('p', { class: 'jr-excerpt' }, m.excerpt) : null,
+    tbSnippet(m) || (m.excerpt ? h('p', { class: 'jr-excerpt' }, m.excerpt) : null),
     !cover && imgs.length ? h('div', { class: 'jr-thumbs' }, imgs.slice(0, 4).map(i => h('img', { 'data-img': i + '-k.jpg', alt: '' })), imgs.length > 4 ? h('span', { class: 'jr-more' }, '+' + (imgs.length - 4)) : null) : null,
-    m.tags && m.tags.length ? h('div', { class: 'jr-tags' }, m.tags.map(tbTagBtn)) : null);
+    m.tags && m.tags.length ? h('div', { class: 'jr-tags' }, m.tags.map(tbTagBtn)) : null];
 }
 function tbRender() {
   if (!tb.open) return;
@@ -314,12 +372,13 @@ function tbRender() {
   const chips = [];
   if (f.day) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.day = ''; tbRender(); } }, tbLongDate(f.day) + ' ×'));
   if (f.tag) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.tag = ''; tbRender(); } }, '#' + f.tag + ' ×'));
-  if (f.q.trim()) chips.push(h('span', { class: 'jr-chip plain' }, `„${f.q.trim()}“`));
+  if (f.q.trim()) chips.push(h('span', { class: 'jr-chip plain' }, `„${f.q.trim()}“`,
+    tb.ftState && tb.ftState.done < tb.ftState.total ? h('span', { class: 'muted small' }, ` · Volltext ${tb.ftState.done} von ${tb.ftState.total} …`) : null));
   const out = [];
   if (chips.length) out.push(h('div', { class: 'jr-filters' }, chips, h('span', { class: 'muted small' }, all.length === 1 ? '1 Objekt' : all.length + ' Objekte')));
   if (!all.length) {
     out.push(h('div', { class: 'jr-empty' }, !tb.loaded ? 'Das Tagebuch wird geladen …'
-      : chips.length || f.kind ? 'Nichts gefunden.' : h('span', {}, 'Noch keine Einträge. ', h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag' }) }, 'Ersten Eintrag schreiben'))));
+      : chips.length || f.kind ? (tb.ftState && tb.ftState.done < tb.ftState.total ? 'Volltext wird durchsucht …' : 'Nichts gefunden.') : h('span', {}, 'Noch keine Einträge. ', h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag' }) }, 'Ersten Eintrag schreiben'))));
   } else if (tb.layout === 'raster') {
     out.push(h('div', { class: 'jr-grid' }, items.map(m => tbCard(m, true))));
   } else {
@@ -371,14 +430,14 @@ function tbRenderTags() {
   const dl = $('jrTagList'); if (dl) dl.replaceChildren(...tags.map(({ t }) => h('option', { value: t })));
 }
 
-/* ---------- Tagebuch-Karte in der Tagesansicht von MyWeek ---------- */
+/* ---------- Karte „Notizen“ in der Tagesansicht von MyWeek ---------- */
 function tbRenderDayCard() {
   const host = $('tbDay'); if (!host) return;
   const day = dayKey(state.anchor);
-  const items = tbLive().filter(m => m.date === day).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+  const items = tbLive().filter(m => m.date === day && m.kind === 'notiz').sort((a, b) => (a.time || '').localeCompare(b.time || ''));
   host.replaceChildren(...items.map(m => h('button', { class: 'tb-day-item', onclick: () => tbRead(m.id) },
     h('span', { class: 'tb-day-time' }, m.time || '–'),
-    h('span', { class: 'tb-day-title' }, m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind]),
+    h('span', { class: 'tb-day-title' }, tbTitleOf(m)),
     m.thumbs && m.thumbs.length ? h('span', { class: 'tb-day-img', title: m.thumbs.length + ' Bild(er)' }, '▣') : null)));
   const can = !!(state.account || state.demo);
   $('tbWriteBtn').disabled = !can; $('tbOpenBtn').disabled = !can;
@@ -405,11 +464,25 @@ async function tbRead(id) {
         h('button', { class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')),
       o.title ? h('h2', { class: 'jr-read-title' }, o.title) : null,
       body, photos,
-      o.tags.length ? h('div', { class: 'jr-tags' }, o.tags.map(tbTagBtn)) : null));
+      o.tags.length ? h('div', { class: 'jr-tags' }, o.tags.map(tbTagBtn)) : null,
+      ...tbRelated(o)));
     tbFillImages(d);
   } catch (e) {
     d.replaceChildren(h('div', { class: 'jr-read' }, h('p', { class: 'dlg-hint error' }, 'Konnte nicht geladen werden: ' + errText(e)), h('div', { class: 'dlg-actions' }, h('span', { class: 'spacer' }), h('button', { class: 'ghost', onclick: tbLeaveDlg }, 'Schließen'))));
   }
+}
+
+// Unter dem Text: wer auf dieses Objekt verweist ([[Titel]]) und was die meisten Tags teilt
+function tbRelated(o) {
+  const me = tbNorm(o.title), live = tbLive().filter(x => x.id !== o.id);
+  const back = me ? live.filter(x => (x.refs || []).includes(me)) : [];
+  const out = tbRefsOf(o.text).map(tbFindByTitle).filter(x => x && x.id !== o.id && !back.includes(x));
+  const lc = new Set(o.tags.map(tbNorm)), seen = new Set([...back, ...out]);
+  const rel = lc.size ? live.filter(x => !seen.has(x)).map(x => [x, (x.tags || []).filter(t => lc.has(tbNorm(t))).length]).filter(([, n]) => n)
+    .sort((a, b) => b[1] - a[1] || b[0].date.localeCompare(a[0].date)).slice(0, 5).map(([x]) => x) : [];
+  const list = (label, arr) => arr.length ? h('section', { class: 'jr-refs' }, h('h4', {}, label), arr.map(x => h('button', { type: 'button', class: 'jr-ref', onclick: () => tbRead(x.id) },
+    h('span', { class: 'jr-kind ' + x.kind }, TB_KIND[x.kind]), h('span', { class: 'jr-ref-title' }, tbTitleOf(x)), h('span', { class: 'muted small' }, tbShortDate(x.date))))) : null;
+  return [list('Verweist auf', out), list('Erwähnt in', back), list('Ähnlich (gleiche Tags)', rel)];
 }
 
 /* ---------- Schreiben und Bearbeiten ---------- */
@@ -452,9 +525,41 @@ function tbEdit(o, opts = {}) {
   }, label)));
   const fDate = h('input', { type: 'date', value: date, required: true, 'aria-label': 'Datum', oninput: tbDirty });
   const fTime = h('input', { type: 'time', value: time, 'aria-label': 'Uhrzeit', oninput: tbDirty });
-  const fTitle = h('input', { class: 'jr-title-in', placeholder: 'Überschrift (optional)', 'aria-label': 'Überschrift', value: src.title || '', oninput: tbDirty });
-  const fText = h('textarea', { class: 'jr-text-in', rows: '8', placeholder: 'Was war heute? …  (#tag setzt ein Tag, **fett**, - Liste)', 'aria-label': 'Text', oninput: () => { tbGrow(fText); tbDirty(); } });
+  const fTitle = h('input', { class: 'jr-title-in', placeholder: 'Überschrift (optional)', 'aria-label': 'Überschrift', value: src.title || opts.title || '', oninput: tbDirty });
+  const fText = h('textarea', { class: 'jr-text-in', rows: '8', placeholder: 'Was war heute? …  (#tag setzt ein Tag, [[Titel]] verknüpft, **fett**, - Liste)', 'aria-label': 'Text', oninput: () => { tbGrow(fText); tbDirty(); renderSug(); } });
   fText.value = src.text || '';
+  /* Verknüpfen: nach „[[“ erscheinen passende Titel */
+  const sug = h('div', { class: 'jr-suggest hidden', role: 'listbox' });
+  const linkCtx = () => { const pos = fText.selectionStart, m = fText.value.slice(0, pos).match(/\[\[([^\[\]\n]{0,60})$/); return m ? { q: m[1], start: pos - m[1].length } : null; };
+  const pickLink = title => {
+    const c = linkCtx(); if (!c) return;
+    const after = fText.value.slice(fText.selectionStart).replace(/^\]\]/, '');
+    fText.value = fText.value.slice(0, c.start) + title + ']]' + after;
+    const p = c.start + title.length + 2; fText.setSelectionRange(p, p); fText.focus();
+    sug.classList.add('hidden'); tbDirty();
+  };
+  const renderSug = () => {
+    const c = linkCtx(); if (!c) { sug.classList.add('hidden'); return; }
+    const q = tbNorm(c.q), hits = tbLive().filter(m => m.title && (!o || m.id !== o.id) && tbNorm(m.title).includes(q)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+    const items = hits.map(m => h('button', { type: 'button', class: 'jr-sug', onmousedown: e => { e.preventDefault(); pickLink(m.title); } },
+      h('span', { class: 'jr-kind ' + m.kind }, TB_KIND[m.kind]), h('span', { class: 'jr-ref-title' }, m.title), h('span', { class: 'muted small' }, tbShortDate(m.date))));
+    if (q && !hits.some(m => tbNorm(m.title) === q)) items.push(h('button', { type: 'button', class: 'jr-sug new', onmousedown: e => { e.preventDefault(); pickLink(c.q.trim()); } }, `Neu verknüpfen: „${c.q.trim()}“`));
+    if (!items.length) items.push(h('span', { class: 'muted small jr-sug-hint' }, 'Titel tippen …'));
+    sug.replaceChildren(...items); sug.classList.remove('hidden');
+  };
+  fText.addEventListener('keydown', e => {
+    if (sug.classList.contains('hidden')) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); sug.classList.add('hidden'); }
+    else if ((e.key === 'Enter' || e.key === 'Tab') && !e.ctrlKey) { const b = sug.querySelector('button'); if (b) { e.preventDefault(); b.dispatchEvent(new MouseEvent('mousedown')); } }
+  });
+  fText.addEventListener('click', renderSug);
+  fText.addEventListener('blur', () => setTimeout(() => sug.classList.add('hidden'), 150));
+  const linkBtn = h('button', { type: 'button', class: 'ghost', title: 'Mit einer Notiz oder einem Eintrag verknüpfen ([[Titel]])', onmousedown: e => e.preventDefault(), onclick: () => {
+    const a = fText.selectionStart, b = fText.selectionEnd, sel = fText.value.slice(a, b);
+    fText.setRangeText('[[' + sel + (sel ? ']]' : ''), a, b, 'end'); fText.focus(); tbDirty();
+    if (!sel) renderSug();
+  } }, '🔗 Verknüpfen');
+
   ed.read = () => ({ kind: ed.kind, date: fDate.value, time: fTime.value, title: fTitle.value, text: fText.value, tags: [...ed.tags] });
 
   /* Bilder */
@@ -504,11 +609,11 @@ function tbEdit(o, opts = {}) {
   const form = h('form', { class: 'jr-form', autocomplete: 'off', onsubmit: e => { e.preventDefault(); tbSave(say); } },
     h('div', { class: 'dlg-head' }, h('h2', {}, o ? 'Bearbeiten' : 'Neu'), kindSeg),
     h('div', { class: 'jr-when' }, fDate, fTime, wxBox),
-    fTitle, fText,
+    fTitle, fText, sug,
     h('div', { class: 'jr-tools' },
       MOBILE ? h('button', { type: 'button', class: 'ghost', onclick: () => fCam.click() }, '📷 Foto') : null,
       h('button', { type: 'button', class: 'ghost', onclick: () => fFiles.click() }, MOBILE ? '🖼 Bilder' : '🖼 Bilder hinzufügen'),
-      mic, micHint, fFiles, fCam),
+      linkBtn, mic, micHint, fFiles, fCam),
     strip,
     h('label', { class: 'jr-taglabel' }, 'Tags', tagBox),
     hint,
@@ -650,7 +755,7 @@ function tbDemo() {
     d.objs[id] = o; d.index.items[id] = tbMeta(o);
   };
   add(0, '07:45', 'eintrag', 'Raureif am Feldrand', 'Früh hinaus, alles weiß überzogen. Die Gräser stehen wie aus Glas.\n\nAuf dem Rückweg kam die Sonne durch – für einen Moment war alles still. #natur #morgen', [], 1, wx(1, -3));
-  add(1, '20:30', 'eintrag', 'Seminar und Nachklang', 'Gutes Gespräch über **Aufmerksamkeit** als Übung.\n- Frage nach dem Verhältnis von Wahrnehmung und Begriff\n- Beispiel aus der Gartenarbeit\n\nNoch lange darüber nachgedacht.', ['seminar', 'bildung'], 0, wx(3, 4));
+  add(1, '20:30', 'eintrag', 'Seminar und Nachklang', 'Gutes Gespräch über **Aufmerksamkeit** als Übung (siehe [[Gedanke zur Aufmerksamkeit]]).\n- Frage nach dem Verhältnis von Wahrnehmung und Begriff\n- Beispiel aus der Gartenarbeit\n\nNoch lange darüber nachgedacht.', ['seminar', 'bildung'], 0, wx(3, 4));
   add(1, '10:05', 'notiz', 'Gedanke zur Aufmerksamkeit', 'Aufmerksamkeit ist keine Menge, sondern eine Richtung. #idee #bildung', [], 0);
   add(3, '16:20', 'eintrag', 'Adventsmarkt', 'Kerzenduft, Gedränge, warmer Apfelsaft. Zwei Bilder vom Abend. #advent', ['stadt'], 2, wx(61, 6));
   add(5, '09:00', 'notiz', 'Lektüre: Wahrnehmung und Begriff', 'Kapitel 4 noch einmal lesen; Randnotizen übertragen. #lektüre', ['idee'], 0);
@@ -661,13 +766,14 @@ function tbDemo() {
 /* ---------- Bedienelemente verbinden (aus bind() in app.js) ---------- */
 function tbBind() {
   try { tb.layout = localStorage.getItem('mw-tb-layout') === 'raster' ? 'raster' : 'liste'; } catch { }
-  $('journalBtn').onclick = tbOpenJournal; $('tbOpenBtn').onclick = tbOpenJournal;
+  $('journalBtn').onclick = () => { tb.filter.kind = ''; tbOpenJournal(); };
+  $('tbOpenBtn').onclick = () => { tb.filter.kind = 'notiz'; tbOpenJournal(); };
   $('jrBack').onclick = tbCloseJournal;
   $('jrNewEntry').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
   $('jrFab').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
   $('jrNewNote').onclick = () => tbEdit(null, { kind: 'notiz', date: tb.filter.day || undefined });
-  $('tbWriteBtn').onclick = () => tbEdit(null, { kind: 'eintrag', date: dayKey(state.anchor) });
-  $('jrSearch').addEventListener('input', e => { tb.filter.q = e.target.value; tb.shown = 40; tbRender(); });
+  $('tbWriteBtn').onclick = () => tbEdit(null, { kind: 'notiz', date: dayKey(state.anchor) });
+  $('jrSearch').addEventListener('input', e => tbSearch(e.target.value));
   $('jrKind').querySelectorAll('button').forEach(b => { b.onclick = () => { tb.filter.kind = b.dataset.kind; tb.shown = 40; tbRender(); }; });
   $('jrLayout').querySelectorAll('button').forEach(b => { b.onclick = () => { tb.layout = b.dataset.layout; try { localStorage.setItem('mw-tb-layout', tb.layout); } catch { } tbRender(); }; });
   const dlg = $('jrDlg');
@@ -675,6 +781,7 @@ function tbBind() {
   dlg.addEventListener('click', e => {
     if (e.target === dlg && dlg.classList.contains('read')) return tbLeaveDlg();   // Klick neben die Einzelansicht schließt sie
     const t = e.target.closest('.jr-text [data-tag]'); if (t) tbFilterTag(t.dataset.tag);
+    const l = e.target.closest('.jr-text [data-link]'); if (l) tbOpenLink(l.dataset.link);
   });
   window.addEventListener('popstate', tbPop);
   window.addEventListener('beforeunload', () => { if (tb.ed && tb.ed.dirty && !state.demo) { try { localStorage.setItem(TB_DRAFT, JSON.stringify({ base: tb.ed.o ? tb.ed.o.id : null, baseUpdated: tb.ed.o ? tb.ed.o.updated : null, at: Date.now(), ...tb.ed.read() })); } catch { } } });

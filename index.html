@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Wilfrieds Plan</title>
+<title>Wilfrieds Journal</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-64.png">
 <link rel="stylesheet" href="styles.css">
@@ -13,8 +13,9 @@
 <body>
 <div class="app">
   <header class="topbar">
+    <button id="journalBtn" class="journal-btn" title="Tagebuch: Einträge, Notizen, Bilder"><svg class="quill" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 3.8c-4.9-.6-9.6 1.9-12 6.3L6 14.3l-2.4 5.9.8.8 5.9-2.4 4.2-2.2c4.4-2.4 6.9-7.1 6.3-12zM6 18l3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Tagebuch</b></button>
     <div class="brand">
-      <h1>Wilfrieds Plan</h1>
+      <h1>Wilfrieds Journal</h1>
       <p id="periodLabel" class="period">&nbsp;</p>
     </div>
 
@@ -36,7 +37,6 @@
     <button id="weather" class="weather" title="Wetter"></button>
 
     <div class="actions">
-      <button id="journalBtn" class="ghost" title="Tagebuch: Einträge, Notizen, Bilder">✎ Tagebuch</button>
       <button id="demoBtn" class="ghost">Demo</button>
       <button id="refreshBtn" class="icon-btn" title="Aktualisieren (F5)" aria-label="Aktualisieren" disabled>↻</button>
       <button id="loginBtn" class="primary">Mit Microsoft anmelden</button>
@@ -71,7 +71,6 @@
       <div class="apps" role="group" aria-label="Programme öffnen">
         <button id="openOutlookBtn" class="app-btn" title="Outlook öffnen"><span class="app-dot outlook">O</span>Outlook</button>
         <button id="openOneNoteBtn" class="app-btn" title="OneNote öffnen"><span class="app-dot onenote">N</span>OneNote</button>
-        <button id="openCapacitiesBtn" class="app-btn" title="Capacities öffnen"><span class="app-dot capacities">C</span>Capacities</button>
       </div>
       <section class="card tasks-card">
         <div class="card-head">
@@ -92,11 +91,11 @@
       </section>
 
       <section class="card diary-card">
-        <div class="card-head"><h2>Tagebuch</h2><span id="diaryDay" class="count"></span></div>
+        <div class="card-head"><h2>Notizen</h2><span id="diaryDay" class="count"></span></div>
         <div id="tbDay" class="tb-day"></div>
         <div class="row">
-          <button id="tbWriteBtn" class="primary" disabled>Eintrag schreiben</button>
-          <button id="tbOpenBtn" class="ghost" disabled>Alle Einträge</button>
+          <button id="tbWriteBtn" class="primary" disabled>Notiz schreiben</button>
+          <button id="tbOpenBtn" class="ghost" disabled>Alle Notizen</button>
         </div>
         <div class="row tb-onenote">
           <button id="diaryBtn" class="ghost" disabled>OneNote-Seite anlegen</button>
@@ -169,7 +168,7 @@
 <section id="journal" class="journal" aria-label="Tagebuch">
   <header class="jr-top">
     <button id="jrBack" class="ghost" title="Zurück zum Plan">‹ Plan</button>
-    <h1>Tagebuch</h1>
+    <h1><svg class="quill" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 3.8c-4.9-.6-9.6 1.9-12 6.3L6 14.3l-2.4 5.9.8.8 5.9-2.4 4.2-2.2c4.4-2.4 6.9-7.1 6.3-12zM6 18l3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Tagebuch</h1>
     <input id="jrSearch" type="search" placeholder="Suchen …" aria-label="Im Tagebuch suchen">
     <div class="segmented" id="jrKind" role="group" aria-label="Art">
       <button data-kind="" aria-selected="true">Alle</button>

@@ -1,6 +1,6 @@
 {
-  "name": "Wilfrieds Plan",
-  "short_name": "Wilfrieds Plan",
+  "name": "Wilfrieds Journal",
+  "short_name": "Wilfrieds Journal",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#f4f6f5",

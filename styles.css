@@ -1,4 +1,4 @@
-/* Wilfrieds Plan – v5 */
+/* Wilfrieds Journal – v5 */
 :root{
   --bg:#f1f4f1; --surface:#fffefb; --surface-2:#f7f9f6; --line:#dfe6e1; --line-soft:#ebefec;
   --ink:#1d2a26; --ink-2:#55655e; --ink-3:#8a9891;
@@ -379,11 +379,35 @@ body.jr-open .journal{position:fixed;inset:0;z-index:20;background:var(--bg);dis
 .jr-more{font-size:13px;color:var(--ink-2);padding:0 6px}
 .jr-tags{display:flex;flex-wrap:wrap;gap:5px}
 .jr-moreload{display:flex;justify-content:center;padding:6px 0 20px}
-.jr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
-.jr-grid .jr-card{padding:0 0 12px;overflow:hidden}
-.jr-grid .jr-card>*:not(.jr-cover){margin:0 14px}
-.jr-grid .jr-card>.jr-meta{margin-top:12px}
-.jr-cover{width:100%;aspect-ratio:4/3;object-fit:cover;background:var(--line-soft);display:block}
+/* Raster: Einträge breit (zwei Spalten, Bild links, Text rechts), Notizen quadratisch */
+.jr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));grid-auto-flow:row dense;gap:14px}
+.jr-grid .jr-card{padding:0;overflow:hidden;flex-direction:row;gap:0}
+.jr-grid .jr-card.eintrag{grid-column:span 2;height:230px}
+.jr-grid .jr-card.notiz{aspect-ratio:1/1;flex-direction:column}
+.jr-card-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:7px;padding:14px 16px;overflow:hidden}
+.jr-grid .jr-card.eintrag .jr-excerpt{-webkit-line-clamp:5}
+.jr-grid .jr-card.notiz .jr-excerpt{-webkit-line-clamp:6}
+.jr-grid .jr-card.eintrag h3{font-size:18px}
+.jr-cover{display:block;object-fit:cover;background:var(--line-soft)}
+.jr-grid .jr-card.eintrag .jr-cover{width:45%;max-width:340px;height:100%;flex:none}
+.jr-grid .jr-card.notiz .jr-cover{width:100%;height:38%;flex:none}
+@media (max-width:640px){
+  .jr-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .jr-grid .jr-card.eintrag{height:170px}
+  .jr-grid .jr-card.eintrag .jr-excerpt{-webkit-line-clamp:3}
+  .jr-grid .jr-card.notiz .jr-excerpt{-webkit-line-clamp:4}
+  .jr-card-txt{padding:10px 12px;gap:5px}
+}
+/* Tagebuch-Schalter ganz links in der Kopfzeile */
+.topbar>.journal-btn{margin-left:-14px}
+@media (max-width:640px){.topbar>.journal-btn{margin-left:-8px}}
+.jr-top h1{display:inline-flex;align-items:center;gap:8px}
+.jr-top h1 .quill{width:22px;height:22px;color:var(--accent)}
+.journal-btn{display:inline-flex;align-items:center;gap:7px;padding:7px 13px;border-radius:10px;background:var(--accent-soft);color:var(--ink);font-size:15px}
+.journal-btn b{font-weight:700}
+.journal-btn .quill{width:19px;height:19px;color:var(--accent)}
+.journal-btn:hover{background:var(--accent);color:#fff}
+.journal-btn:hover .quill{color:#fff}
 img.missing{visibility:hidden}
 
 .jr-fab{display:none}
@@ -448,4 +472,19 @@ button.linkish{padding:0;border:0;background:none;color:var(--accent-strong);tex
   .jr-read{padding:14px}
 }
 @media (prefers-color-scheme:dark){.jr-card.notiz{border-left-color:#b8962a}.jr-card.notiz .jr-kind{color:#e0c36a}}
+/* Verknüpfungen, Vorschläge, Rückverweise, Volltext */
+.jr-link{display:inline;padding:0 3px;margin:0 1px;border:0;border-radius:5px;background:color-mix(in srgb,#c9a227 16%,transparent);color:var(--ink);font:inherit;text-decoration:underline;text-decoration-color:#c9a227;text-underline-offset:3px;cursor:pointer}
+.jr-link:hover{background:color-mix(in srgb,#c9a227 30%,transparent)}
+.jr-link.missing{background:none;text-decoration-style:dashed;color:var(--ink-2)}
+.jr-suggest{display:flex;flex-direction:column;gap:2px;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:var(--shadow);padding:4px;margin-top:-4px}
+.jr-sug,.jr-ref{display:flex;align-items:baseline;gap:8px;text-align:left;padding:6px 9px;border-radius:7px;border:0;background:none;color:var(--ink);width:100%}
+.jr-sug:hover,.jr-sug:first-child,.jr-ref:hover{background:var(--accent-soft)}
+.jr-sug.new{color:var(--accent-strong);font-weight:600}
+.jr-sug-hint{padding:6px 9px}
+.jr-ref-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jr-refs{border-top:1px solid var(--line-soft);padding-top:10px;margin-top:4px}
+.jr-refs h4{margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--ink-3);font-weight:600}
+.jr-kind.notiz{color:#9a7a12}
+.jr-snip mark{background:color-mix(in srgb,#e8c547 55%,transparent);color:inherit;border-radius:3px;padding:0 1px}
+
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
