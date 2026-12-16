@@ -738,6 +738,7 @@ function tbCard(m, cover) {
   if (cover) return art(imgs[0] ? h('img', { class: 'jr-cover', 'data-img': imgs[0] + '-k.jpg', alt: '' }) : null, h('div', { class: 'jr-card-txt' }, ...tbCardText(m, true)));
   return art(...tbCardText(m, false));
 }
+const tbPicIcon = () => { const d = document.createElement('span'); d.className = 'jr-picico'; d.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="5.5" cy="6.3" r="1.3" fill="currentColor"/><path d="M2 12l4-3.6 2.6 2.2 2.2-1.8L14 11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>'; return d; };
 function tbCardText(m, cover) {
   const imgs = m.thumbs || [];
   return [
@@ -746,6 +747,7 @@ function tbCardText(m, cover) {
       cover ? h('span', {}, tbShortDate(m.date)) : null,
       m.time ? h('span', {}, m.time) : null,
       m.pending ? h('span', { class: 'jr-pending', title: 'Noch nicht in OneDrive – wird übertragen, sobald wieder Verbindung besteht' }, '⏳') : null,
+      imgs.length ? h('span', { class: 'jr-imgcount', title: imgs.length === 1 ? 'Ein Bild' : imgs.length + ' Bilder' }, tbPicIcon(), String(imgs.length)) : null,
       m.weather ? h('span', { title: tbWxTitle(m.weather) }, tbWx(m.weather)) : null,
       m.event ? h('span', { class: 'jr-evtag', title: 'Termin: ' + m.event.subject }, '📅 ' + m.event.subject) : null),
     m.title ? h('h3', {}, m.title) : null,

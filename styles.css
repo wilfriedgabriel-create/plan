@@ -406,6 +406,8 @@ body.jr-open .journal{position:fixed;inset:0;z-index:20;background:var(--bg);dis
 .jr-thumbs{display:flex;gap:6px;align-items:center}
 .jr-thumbs img{width:92px;height:92px;object-fit:cover;border-radius:10px;background:var(--line-soft)}
 .jr-more{font-size:13px;color:var(--ink-2);padding:0 6px}
+.jr-imgcount{display:inline-flex;align-items:center;gap:3px;padding:0 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent-strong);font-weight:600;font-variant-numeric:tabular-nums}
+.jr-picico{display:inline-flex}
 .jr-tags{display:flex;flex-wrap:wrap;gap:5px}
 .jr-moreload{display:flex;justify-content:center;padding:6px 0 20px}
 /* Raster: Einträge breit (zwei Spalten, Bild links, Text rechts), Notizen quadratisch */
