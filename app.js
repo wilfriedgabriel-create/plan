@@ -151,9 +151,9 @@ const jsonBody = (method, body) => ({ method, headers: { 'Content-Type': 'applic
 async function login() {
   if (!msalApp) return status('Zuerst in config.js die Client-ID eintragen.', 'error');
   try {
-    if (MOBILE) return await msalApp.loginRedirect({ scopes: SCOPES, extraScopesToConsent: WRITE_CAL, prompt: 'select_account' });
-    const r = await msalApp.loginPopup({ scopes: SCOPES, extraScopesToConsent: WRITE_CAL, prompt: 'select_account' });
-    state.account = r.account; state.demo = false; setSignedIn(true); await refresh();
+    if (MOBILE) return await msalApp.loginRedirect({ scopes: SCOPES, extraScopesToConsent: [...WRITE_CAL, ...TB_SCOPES], prompt: 'select_account' });
+    const r = await msalApp.loginPopup({ scopes: SCOPES, extraScopesToConsent: [...WRITE_CAL, ...TB_SCOPES], prompt: 'select_account' });
+    state.account = r.account; state.demo = false; tbReset(); setSignedIn(true); await refresh();
   } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); }
 }
 function setSignedIn(v) {
@@ -240,6 +240,7 @@ async function refresh() {
     part(loadTasks().then(render), 'Aufgaben'),
     part(loadSections(), 'OneNote')
   ]);
+  tbLoad(tb.open);
   if (problems.length) status(problems.join(' · '), 'error');
   else if (!$('status').classList.contains('error')) status('Aktualisiert um ' + fmtTime(new Date()) + ' Uhr.');
 }
@@ -655,9 +656,10 @@ function diarySection() {
 function renderDiary() {
   const has = store.data.links['diary:' + dayKey(state.anchor)], sec = diarySection();
   $('diaryDay').textContent = fmtDate(state.anchor, { weekday: 'short', day: '2-digit', month: '2-digit' });
-  $('diaryBtn').textContent = has ? 'Tagebuch öffnen' : 'Tagebuch-Seite anlegen';
+  $('diaryBtn').textContent = has ? 'OneNote-Seite öffnen' : 'OneNote-Seite anlegen';
   $('diaryBtn').disabled = !state.account;
-  $('diaryTarget').textContent = 'OneNote · ' + (sec ? (sec.parentNotebook?.displayName ? sec.parentNotebook.displayName + ' › ' : '') + sec.displayName : 'Persönlich › Tagebuch');
+  $('diaryTarget').textContent = (sec ? (sec.parentNotebook?.displayName ? sec.parentNotebook.displayName + ' › ' : '') + sec.displayName : 'Persönlich › Tagebuch');
+  tbRenderDayCard();
 }
 async function diaryPage() {
   const d = state.anchor, k = 'diary:' + dayKey(d), existing = store.data.links[k];
@@ -1073,6 +1075,7 @@ function demo() {
   state.lists = [{ id: 'demo', displayName: 'Aufgaben' }];
   state.tasks = [{ id: 'd1', title: 'Literatur sichten', dueDateTime: due(0) }, { id: 'd2', title: 'Folien überarbeiten', dueDateTime: due(2) }, { id: 'd3', title: 'Gutachten abschicken', dueDateTime: due(-1) }, { id: 'd4', title: 'Reisekosten einreichen', dueDateTime: due(9) }, { id: 'd5', title: 'Lektüreliste ergänzen' }].map(t => ({ ...t, listId: 'demo', listName: 'Aufgaben' }));
   $('addTaskBtn').disabled = false;
+  tbReset(); tbLoad(false);
   navigate(); status('Demomodus – es werden keine Kontodaten verwendet.');
 }
 
@@ -1120,8 +1123,9 @@ function bind() {
   $('focus').addEventListener('input', focusChanged);
   $('openOutlookBtn').onclick = () => openApp('outlook'); $('openOneNoteBtn').onclick = () => openApp('onenote'); $('openCapacitiesBtn').onclick = () => openApp('capacities');
   $('status').onclick = () => status('');
+  tbBind();
   document.addEventListener('keydown', e => {
-    if (e.ctrlKey || e.altKey || e.metaKey || $('eventDlg').open || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.ctrlKey || e.altKey || e.metaKey || $('eventDlg').open || $('jrDlg').open || tb.open || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const k = e.key.toLowerCase();
     if (e.key === 'ArrowLeft') shift(-1); else if (e.key === 'ArrowRight') shift(1);
     else if (k === 'h') goToday(); else if (k === 't') setView('day'); else if (k === 'w') setView('week'); else if (k === 'm') setView('month');
@@ -1150,7 +1154,7 @@ async function init() {
   msalApp = new msal.PublicClientApplication({ auth: { clientId: C.clientId, authority: 'https://login.microsoftonline.com/consumers', redirectUri: C.redirectUri }, cache: { cacheLocation: 'localStorage' } });
   if (MOBILE) { try { await msalApp.handleRedirectPromise(); } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); } }
   const cached = msalApp.getAllAccounts();
-  if (cached.length) { state.account = cached[0]; setSignedIn(true); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); }
+  if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); }
   else status('Bitte mit Microsoft anmelden.', 'busy');
 }
 init();

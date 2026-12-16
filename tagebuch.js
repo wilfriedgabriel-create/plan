@@ -1,0 +1,681 @@
+'use strict';
+/* Wilfrieds Plan – Tagebuch: Einträge, Notizen und Bilder als Einzelobjekte im OneDrive-App-Ordner
+   Ablage (OneDrive › Apps › <Name der App> › tagebuch):
+     index.json            Verzeichnis aller Objekte (Datum, Titel, Auszug, Tags, Bild-Kennungen) – für die schnelle Zeitleiste
+     objekte/<id>.json     ein Objekt mit vollem Text
+     bilder/<id>.jpg       Bild (höchstens 2000 px), bilder/<id>-k.jpg Vorschaubild (480 px)
+   Wird vor app.js geladen und benutzt dessen Hilfsfunktionen (h, $, esc, token, state, status …) erst zur Laufzeit. */
+
+const TB_SCOPES = ['Files.ReadWrite.AppFolder'];
+const TB_BASE = '/me/drive/special/approot:/tagebuch/';
+const TB_KIND = { eintrag: 'Eintrag', notiz: 'Notiz' };
+const TB_DRAFT = 'mw-tb-draft';
+
+const tb = {
+  open: false, jrPushed: false, dlgPushed: false,
+  index: { v: 1, items: {} }, etag: null, loaded: false, loadingP: null,
+  filter: { kind: '', tag: '', q: '', day: '' }, layout: 'liste', month: null, shown: 40,
+  urls: new Map(), objs: new Map(), ed: null, demo: null, rec: null
+};
+
+/* ---------- Zwischenspeicher im Browser (IndexedDB): Verzeichnis, Objekte, Bilder ---------- */
+const tbDb = (() => {
+  let p = null;
+  const open = () => p || (p = new Promise((res, rej) => {
+    const r = indexedDB.open('mw-tagebuch', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const run = async (mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => { const t = db.transaction('kv', mode), q = fn(t.objectStore('kv')); t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error); });
+  };
+  return {
+    get: k => run('readonly', s => s.get(k)).catch(() => undefined),
+    set: (k, v) => run('readwrite', s => s.put(v, k)).catch(() => { }),
+    del: k => run('readwrite', s => s.delete(k)).catch(() => { })
+  };
+})();
+const tbKey = k => (state.account ? state.account.homeAccountId : 'x') + '|' + k;
+
+/* ---------- OneDrive (Microsoft Graph, App-Ordner) ---------- */
+async function tbFetch(url, opt = {}) {
+  const t = await token(TB_SCOPES);
+  return fetch(url.startsWith('http') ? url : G + url, { ...opt, headers: { Authorization: 'Bearer ' + t, ...(opt.headers || {}) } });
+}
+async function tbFail(r) {
+  const e = new Error(`${r.status}: ${await r.text()}`);
+  e.conflict = r.status === 409 || r.status === 412; return e;
+}
+const tbDrive = {
+  async meta(p) {
+    const r = await tbFetch(TB_BASE + p);
+    if (r.status === 404) return null;
+    if (!r.ok) throw await tbFail(r);
+    return r.json();
+  },
+  async blob(p) {
+    const m = await this.meta(p); if (!m) return null;
+    const url = m['@microsoft.graph.downloadUrl'];
+    let r = url ? await fetch(url).catch(() => null) : null;
+    if (!r || !r.ok) r = await tbFetch(TB_BASE + p + ':/content');
+    if (!r.ok) throw await tbFail(r);
+    return { blob: await r.blob(), etag: m.eTag };
+  },
+  async put(p, body, type, o = {}) {
+    const headers = { 'Content-Type': type }; if (o.etag) headers['If-Match'] = o.etag;
+    const r = await tbFetch(TB_BASE + p + ':/content' + (o.create ? '?@microsoft.graph.conflictBehavior=fail' : ''), { method: 'PUT', headers, body });
+    if (!r.ok) throw await tbFail(r);
+    return (await r.json()).eTag;
+  },
+  async del(p) {
+    const r = await tbFetch(TB_BASE + p, { method: 'DELETE' });   // landet im Papierkorb von OneDrive
+    if (!r.ok && r.status !== 404) throw await tbFail(r);
+  }
+};
+
+/* Speicher: OneDrive oder (im Demomodus) nur im Arbeitsspeicher */
+const tbStore = {
+  async loadIndex() {
+    if (state.demo) return { index: tbDemo().index, etag: null };
+    const r = await tbDrive.blob('index.json');
+    if (!r) return { index: { v: 1, items: {} }, etag: null };
+    let j = null; try { j = JSON.parse(await r.blob.text()); } catch { }
+    return { index: { v: 1, items: (j && j.items) || {} }, etag: r.etag };
+  },
+  async saveIndex(index, etag) {
+    if (state.demo) { tbDemo().index = index; return null; }
+    return tbDrive.put('index.json', JSON.stringify(index), 'application/json', etag ? { etag } : { create: true });
+  },
+  async loadObj(id) {
+    if (state.demo) return structuredClone(tbDemo().objs[id]);
+    const r = await tbDrive.blob(`objekte/${id}.json`);
+    if (!r) throw new Error('Das Objekt wurde in OneDrive nicht gefunden.');
+    return JSON.parse(await r.blob.text());
+  },
+  async saveObj(o) {
+    if (state.demo) { tbDemo().objs[o.id] = structuredClone(o); return; }
+    await tbDrive.put(`objekte/${o.id}.json`, JSON.stringify(o, null, 1), 'application/json');
+  },
+  async delObj(id) { if (state.demo) { delete tbDemo().objs[id]; return; } await tbDrive.del(`objekte/${id}.json`); },
+  async loadImg(name) {
+    if (state.demo) return tbDemo().imgs[name.replace('-k.jpg', '.jpg')] || null;
+    const r = await tbDrive.blob('bilder/' + name); return r && r.blob;
+  },
+  async saveImg(name, blob) { if (state.demo) { if (!name.endsWith('-k.jpg')) tbDemo().imgs[name] = Promise.resolve(blob); return; } await tbDrive.put('bilder/' + name, blob, 'image/jpeg'); },
+  async delImg(name) { if (state.demo) return; await tbDrive.del('bilder/' + name); }
+};
+
+/* ---------- Verzeichnis laden und speichern (mit Abgleich, falls ein anderes Gerät gleichzeitig schreibt) ---------- */
+function tbMerge(a, b) {
+  const items = { ...a.items };
+  for (const [id, m] of Object.entries(b.items || {})) if (!items[id] || (m.updated || '') > (items[id].updated || '')) items[id] = m;
+  return { v: 1, items };
+}
+async function tbPushIndex(metas) {
+  for (let i = 0; i < 4; i++) {
+    const next = { v: 1, items: { ...tb.index.items } };
+    metas.forEach(m => { next.items[m.id] = m; });
+    try {
+      const et = await tbStore.saveIndex(next, tb.etag);
+      tb.index = next; tb.etag = et;
+      if (!state.demo) tbDb.set(tbKey('index'), { index: next, etag: et });
+      return;
+    } catch (e) {
+      if (!e.conflict) throw e;
+      const r = await tbStore.loadIndex();
+      tb.index = tbMerge(r.index, tb.index); tb.etag = r.etag; tb.loaded = true;
+    }
+  }
+  throw new Error('Das Verzeichnis wurde gerade auf einem anderen Gerät geändert – bitte noch einmal speichern.');
+}
+async function tbLoad(interactive) {
+  if (state.demo) { if (!tb.loaded) { tb.index = tbDemo().index; tb.loaded = true; } tbRefreshViews(); return; }
+  if (!state.account || !msalApp) return;
+  if (tb.loadingP) { await tb.loadingP; if (!interactive || tb.loaded) return; }
+  tb.loadingP = (async () => {
+    if (!tb.loaded) {
+      const c = await tbDb.get(tbKey('index'));
+      if (c && !tb.loaded) { tb.index = c.index; tb.etag = c.etag; tbRefreshViews(); }
+    }
+    if (!interactive) {   // beim Start nicht nach der Berechtigung fragen
+      try { await msalApp.acquireTokenSilent({ scopes: TB_SCOPES, account: state.account }); } catch { return; }
+    }
+    try {
+      const r = await tbStore.loadIndex();
+      tb.index = r.index; tb.etag = r.etag; tb.loaded = true;
+      tbDb.set(tbKey('index'), { index: r.index, etag: r.etag });
+      tbRefreshViews();
+    } catch (e) { if (interactive) status('Tagebuch konnte nicht geladen werden: ' + errText(e), 'error'); }
+  })().finally(() => { tb.loadingP = null; });
+  return tb.loadingP;
+}
+function tbReset() {
+  tb.index = { v: 1, items: {} }; tb.etag = null; tb.loaded = false; tb.demo = null; tb.objs.clear();
+  tb.urls.forEach(p => p.then(u => u && URL.revokeObjectURL(u), () => { })); tb.urls.clear();
+  tbRefreshViews();
+}
+async function tbGetObj(id) {
+  const m = tb.index.items[id];
+  let o = tb.objs.get(id) || (state.demo ? null : await tbDb.get(tbKey('obj:' + id)));
+  if (!o || !m || o.updated !== m.updated) {
+    o = await tbStore.loadObj(id);
+    if (!state.demo) tbDb.set(tbKey('obj:' + id), o);
+  }
+  tb.objs.set(id, o); return o;
+}
+
+/* ---------- Bilder ---------- */
+const tbQueue = {
+  n: 0, q: [],
+  run(fn) { return new Promise((res, rej) => { this.q.push([fn, res, rej]); this.next(); }); },
+  next() { while (this.n < 4 && this.q.length) { const [fn, res, rej] = this.q.shift(); this.n++; fn().then(res, rej).finally(() => { this.n--; this.next(); }); } }
+};
+function tbImgUrl(name) {
+  if (tb.urls.has(name)) return tb.urls.get(name);
+  const p = tbQueue.run(async () => {
+    let blob = state.demo ? null : await tbDb.get(tbKey('img:' + name));
+    if (!blob) { blob = await tbStore.loadImg(name); if (blob && !state.demo) tbDb.set(tbKey('img:' + name), blob); }
+    return blob ? URL.createObjectURL(blob) : '';
+  });
+  tb.urls.set(name, p); p.catch(() => tb.urls.delete(name));
+  return p;
+}
+function tbFillImages(root) {
+  root.querySelectorAll('img[data-img]').forEach(img => {
+    const name = img.dataset.img; img.removeAttribute('data-img');
+    tbImgUrl(name).then(u => { if (u) img.src = u; else img.classList.add('missing'); }, () => img.classList.add('missing'));
+  });
+}
+async function tbResize(file, max, quality) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error(`„${file.name}“ ist kein lesbares Bild.`)); i.src = url; });
+    const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * s)), hh = Math.max(1, Math.round(img.naturalHeight * s));
+    const c = document.createElement('canvas'); c.width = w; c.height = hh;
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, hh); g.drawImage(img, 0, 0, w, hh);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', quality));
+    if (!blob) throw new Error('Das Bild konnte nicht umgerechnet werden.');
+    return { blob, w, h: hh };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/* ---------- Hilfen ---------- */
+const tbId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const tbTagRe = /(^|[\s(])#([\p{L}\p{N}_-]{2,})/gu;
+function tbTagsOf(tags, text) {
+  const out = [], seen = new Set();
+  const add = t => { t = String(t).trim().replace(/^#/, ''); if (t && !seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); out.push(t); } };
+  (tags || []).forEach(add);
+  for (const m of String(text || '').matchAll(tbTagRe)) add(m[2]);
+  return out;
+}
+const tbExcerpt = t => String(t || '').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
+const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, updated: o.updated });
+const tbLive = () => Object.values(tb.index.items).filter(m => !m.deleted);
+function tbShortDate(k) { const d = parseDay(k); return fmtDate(d, d.getFullYear() === new Date().getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }); }
+const tbLongDate = k => fmtDate(parseDay(k), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+function tbRich(text) {
+  const inline = s => esc(s)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
+    .replace(tbTagRe, '$1<button type="button" class="jr-tag" data-tag="$2">#$2</button>');
+  return String(text || '').split(/\n{2,}/).map(block => {
+    const lines = block.split('\n');
+    if (lines.every(l => /^\s*[-•*]\s+/.test(l))) return '<ul>' + lines.map(l => '<li>' + inline(l.replace(/^\s*[-•*]\s+/, '')) + '</li>').join('') + '</ul>';
+    return '<p>' + lines.map(inline).join('<br>') + '</p>';
+  }).join('');
+}
+async function tbWeatherNow() {
+  const pl = store.data.prefs.place; if (!pl) return null;
+  try {
+    const j = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${pl.lat}&longitude=${pl.lon}&current=temperature_2m,weather_code&timezone=auto`)).json();
+    const [icon, text] = wmo(j.current.weather_code);
+    return { icon, text, temp: Math.round(j.current.temperature_2m), place: pl.name };
+  } catch { return null; }
+}
+const tbWx = w => w ? `${w.icon} ${w.temp}°` : '';
+const tbWxTitle = w => w ? `${w.text}, ${w.temp}° in ${w.place}` : '';
+
+/* ---------- Ansicht öffnen und schließen (Zurück-Taste des Handys schließt Dialog bzw. Tagebuch) ---------- */
+function tbOpenJournal() {
+  if (!state.account && !state.demo) return status('Bitte zuerst mit Microsoft anmelden oder „Demo“ wählen.', 'error');
+  if (!tb.open) {
+    tb.open = true; document.body.classList.add('jr-open');
+    try { localStorage.setItem('mw-journal', '1'); } catch { }
+    history.pushState({ tb: 'jr' }, ''); tb.jrPushed = true;
+  }
+  tbRender(); tbLoad(true);
+}
+function tbHide() {
+  tb.open = false; document.body.classList.remove('jr-open');
+  try { localStorage.removeItem('mw-journal'); } catch { }
+}
+function tbCloseJournal() { if (tb.jrPushed) history.back(); else tbHide(); }
+function tbResume() { try { if (localStorage.getItem('mw-journal') === '1') tbOpenJournal(); } catch { } }
+function tbShowDlg() {
+  const d = $('jrDlg');
+  if (!d.open) { d.showModal(); history.pushState({ tb: 'dlg' }, ''); tb.dlgPushed = true; }
+  d.scrollTop = 0;
+}
+function tbCloseDlg() {   // true = geschlossen
+  const ed = tb.ed;
+  if (ed && ed.dirty && !confirm('Ungespeicherte Änderungen verwerfen?')) return false;
+  if (ed && ed.dirty) tbDraftClear();
+  tbStopDictation(); tb.ed = null; $('jrDlg').close(); return true;
+}
+function tbLeaveDlg() { if (tb.dlgPushed) history.back(); else tbCloseDlg(); }
+function tbPop() {
+  if ($('jrDlg').open && tb.dlgPushed) {
+    tb.dlgPushed = false;
+    if (!tbCloseDlg()) { history.pushState({ tb: 'dlg' }, ''); tb.dlgPushed = true; }
+    return;
+  }
+  if (tb.open && tb.jrPushed) { tb.jrPushed = false; tbHide(); }
+}
+
+/* ---------- Zeitleiste ---------- */
+function tbItems() {
+  const f = tb.filter, q = f.q.trim().toLowerCase(), tag = f.tag.toLowerCase();
+  return tbLive().filter(m => (!f.kind || m.kind === f.kind) && (!f.day || m.date === f.day)
+    && (!tag || (m.tags || []).some(t => t.toLowerCase() === tag))
+    && (!q || [m.title, m.excerpt, ...(m.tags || [])].join(' ').toLowerCase().includes(q)))
+    .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
+}
+function tbTagBtn(t) {
+  return h('button', { type: 'button', class: 'jr-tag' + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), onclick: e => { e.stopPropagation(); tbFilterTag(t); } }, '#' + t);
+}
+function tbFilterTag(t) {
+  tb.filter.tag = tb.filter.tag.toLowerCase() === t.toLowerCase() ? '' : t; tb.shown = 40;
+  if ($('jrDlg').open) tbLeaveDlg();
+  if (!tb.open) tbOpenJournal(); else tbRender();
+}
+function tbCard(m, cover) {
+  const imgs = m.thumbs || [];
+  return h('article', { class: 'jr-card ' + m.kind, tabindex: '0', onclick: () => tbRead(m.id), onkeydown: e => { if (e.key === 'Enter') tbRead(m.id); } },
+    cover && imgs[0] ? h('img', { class: 'jr-cover', 'data-img': imgs[0] + '-k.jpg', alt: '' }) : null,
+    h('div', { class: 'jr-meta' },
+      h('span', { class: 'jr-kind' }, TB_KIND[m.kind] || m.kind),
+      cover ? h('span', {}, tbShortDate(m.date)) : null,
+      m.time ? h('span', {}, m.time) : null,
+      m.weather ? h('span', { title: tbWxTitle(m.weather) }, tbWx(m.weather)) : null),
+    m.title ? h('h3', {}, m.title) : null,
+    m.excerpt ? h('p', { class: 'jr-excerpt' }, m.excerpt) : null,
+    !cover && imgs.length ? h('div', { class: 'jr-thumbs' }, imgs.slice(0, 4).map(i => h('img', { 'data-img': i + '-k.jpg', alt: '' })), imgs.length > 4 ? h('span', { class: 'jr-more' }, '+' + (imgs.length - 4)) : null) : null,
+    m.tags && m.tags.length ? h('div', { class: 'jr-tags' }, m.tags.map(tbTagBtn)) : null);
+}
+function tbRender() {
+  if (!tb.open) return;
+  const list = $('jrList'), all = tbItems(), items = all.slice(0, tb.shown), f = tb.filter, today = dayKey(new Date());
+  list.className = 'jr-list ' + tb.layout;
+  $('jrKind').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.kind === f.kind)));
+  $('jrLayout').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.layout === tb.layout)));
+  const chips = [];
+  if (f.day) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.day = ''; tbRender(); } }, tbLongDate(f.day) + ' ×'));
+  if (f.tag) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.tag = ''; tbRender(); } }, '#' + f.tag + ' ×'));
+  if (f.q.trim()) chips.push(h('span', { class: 'jr-chip plain' }, `„${f.q.trim()}“`));
+  const out = [];
+  if (chips.length) out.push(h('div', { class: 'jr-filters' }, chips, h('span', { class: 'muted small' }, all.length === 1 ? '1 Objekt' : all.length + ' Objekte')));
+  if (!all.length) {
+    out.push(h('div', { class: 'jr-empty' }, !tb.loaded ? 'Das Tagebuch wird geladen …'
+      : chips.length || f.kind ? 'Nichts gefunden.' : h('span', {}, 'Noch keine Einträge. ', h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag' }) }, 'Ersten Eintrag schreiben'))));
+  } else if (tb.layout === 'raster') {
+    out.push(h('div', { class: 'jr-grid' }, items.map(m => tbCard(m, true))));
+  } else {
+    let month = '', group = null;
+    for (const m of items) {
+      const mk = m.date.slice(0, 7);
+      if (mk !== month) { month = mk; out.push(h('h2', { class: 'jr-month' }, fmtDate(parseDay(m.date), { month: 'long', year: 'numeric' }))); group = null; }
+      if (!group || group.date !== m.date) {
+        const d = parseDay(m.date), cards = h('div', { class: 'jr-cards' });
+        group = { date: m.date, cards };
+        out.push(h('section', { class: 'jr-day' },
+          h('div', { class: 'jr-date' + (m.date === today ? ' today' : '') }, h('b', {}, String(d.getDate())), h('span', {}, DAY_NAMES[(d.getDay() + 6) % 7])),
+          cards));
+      }
+      group.cards.append(tbCard(m, false));
+    }
+  }
+  if (all.length > items.length) out.push(h('div', { class: 'jr-moreload' }, h('button', { class: 'ghost', onclick: () => { tb.shown += 40; tbRender(); } }, `Weitere ${Math.min(40, all.length - items.length)} zeigen`)));
+  list.replaceChildren(...out);
+  tbFillImages(list);
+  tbRenderCal(); tbRenderTags();
+}
+function tbRenderCal() {
+  const host = $('jrCal'), base = tb.month || startOfDay(new Date());
+  const y = base.getFullYear(), mo = base.getMonth(), first = new Date(y, mo, 1), last = new Date(y, mo + 1, 0);
+  const has = new Set(tbLive().map(m => m.date)), today = dayKey(new Date());
+  const cells = [];
+  for (let d = mondayOf(first); d <= last || (d.getDay() + 6) % 7 !== 0; d = addDays(d, 1)) {
+    const k = dayKey(d);
+    cells.push(h('button', {
+      class: 'jr-cal-d' + (d.getMonth() !== mo ? ' other' : '') + (has.has(k) ? ' has' : '') + (k === today ? ' today' : '') + (k === tb.filter.day ? ' sel' : ''),
+      title: has.has(k) ? 'Einträge an diesem Tag zeigen' : '',
+      onclick: () => { tb.filter.day = tb.filter.day === k ? '' : k; tb.shown = 40; tbRender(); }
+    }, String(d.getDate())));
+  }
+  host.replaceChildren(
+    h('div', { class: 'jr-cal-head' },
+      h('button', { class: 'icon-btn', 'aria-label': 'Vormonat', onclick: () => { tb.month = new Date(y, mo - 1, 1); tbRenderCal(); } }, '‹'),
+      h('b', {}, fmtDate(first, { month: 'long', year: 'numeric' })),
+      h('button', { class: 'icon-btn', 'aria-label': 'Nächster Monat', onclick: () => { tb.month = new Date(y, mo + 1, 1); tbRenderCal(); } }, '›')),
+    h('div', { class: 'jr-cal-grid' }, DAY_NAMES.map(n => h('span', { class: 'jr-cal-n' }, n)), cells));
+}
+function tbRenderTags() {
+  const count = new Map();
+  for (const m of tbLive()) for (const t of m.tags || []) { const k = t.toLowerCase(), c = count.get(k); count.set(k, c ? { t: c.t, n: c.n + 1 } : { t, n: 1 }); }
+  const tags = [...count.values()].sort((a, b) => b.n - a.n || a.t.localeCompare(b.t, 'de'));
+  $('jrTags').replaceChildren(...(tags.length ? tags.map(({ t, n }) => h('button', { type: 'button', class: 'jr-tag' + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), onclick: () => tbFilterTag(t) }, '#' + t, h('small', {}, ' ' + n)))
+    : [h('span', { class: 'muted small' }, 'Tags entstehen beim Schreiben mit #wort oder im Feld „Tags“.')]));
+  const dl = $('jrTagList'); if (dl) dl.replaceChildren(...tags.map(({ t }) => h('option', { value: t })));
+}
+
+/* ---------- Tagebuch-Karte in der Tagesansicht von MyWeek ---------- */
+function tbRenderDayCard() {
+  const host = $('tbDay'); if (!host) return;
+  const day = dayKey(state.anchor);
+  const items = tbLive().filter(m => m.date === day).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+  host.replaceChildren(...items.map(m => h('button', { class: 'tb-day-item', onclick: () => tbRead(m.id) },
+    h('span', { class: 'tb-day-time' }, m.time || '–'),
+    h('span', { class: 'tb-day-title' }, m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind]),
+    m.thumbs && m.thumbs.length ? h('span', { class: 'tb-day-img', title: m.thumbs.length + ' Bild(er)' }, '▣') : null)));
+  const can = !!(state.account || state.demo);
+  $('tbWriteBtn').disabled = !can; $('tbOpenBtn').disabled = !can;
+}
+function tbRefreshViews() { tbRender(); tbRenderDayCard(); }
+
+/* ---------- Einzelansicht ---------- */
+async function tbRead(id) {
+  const m = tb.index.items[id]; if (!m || m.deleted) return;
+  const d = $('jrDlg');
+  d.className = 'dlg jr-dlg read';
+  d.replaceChildren(h('div', { class: 'jr-read' }, h('p', { class: 'muted' }, 'Wird geladen …')));
+  tbShowDlg();
+  try {
+    const o = await tbGetObj(id);
+    const body = h('div', { class: 'jr-text' }); body.innerHTML = tbRich(o.text);
+    const photos = h('div', { class: 'jr-photos' }, o.images.map(i => h('img', { 'data-img': i.id + '.jpg', width: i.w, height: i.h, alt: '', onclick: e => e.currentTarget.classList.toggle('zoom') })));
+    d.replaceChildren(h('div', { class: 'jr-read' },
+      h('div', { class: 'jr-read-head' },
+        h('div', { class: 'jr-meta' }, h('span', { class: 'jr-kind' }, TB_KIND[o.kind]), h('span', {}, tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '')),
+          o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + ' · ' + o.weather.place) : null),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'ghost', onclick: () => tbEdit(o) }, 'Bearbeiten'),
+        h('button', { class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')),
+      o.title ? h('h2', { class: 'jr-read-title' }, o.title) : null,
+      body, photos,
+      o.tags.length ? h('div', { class: 'jr-tags' }, o.tags.map(tbTagBtn)) : null));
+    tbFillImages(d);
+  } catch (e) {
+    d.replaceChildren(h('div', { class: 'jr-read' }, h('p', { class: 'dlg-hint error' }, 'Konnte nicht geladen werden: ' + errText(e)), h('div', { class: 'dlg-actions' }, h('span', { class: 'spacer' }), h('button', { class: 'ghost', onclick: tbLeaveDlg }, 'Schließen'))));
+  }
+}
+
+/* ---------- Schreiben und Bearbeiten ---------- */
+function tbDraftGet(o) {
+  if (state.demo) return null;
+  try {
+    const d = JSON.parse(localStorage.getItem(TB_DRAFT) || 'null');
+    if (d && d.base === (o ? o.id : null) && (!o || d.baseUpdated === o.updated)) return d;
+  } catch { }
+  return null;
+}
+function tbDraftClear() { try { localStorage.removeItem(TB_DRAFT); } catch { } }
+let tbDraftTimer = null;
+function tbDirty() {
+  const ed = tb.ed; if (!ed) return;
+  ed.dirty = true; clearTimeout(tbDraftTimer);
+  if (state.demo) return;
+  tbDraftTimer = setTimeout(() => {
+    if (tb.ed !== ed) return;
+    try { localStorage.setItem(TB_DRAFT, JSON.stringify({ base: ed.o ? ed.o.id : null, baseUpdated: ed.o ? ed.o.updated : null, at: Date.now(), ...ed.read() })); } catch { }
+  }, 500);
+}
+function tbGrow(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, window.innerHeight * 0.62) + 'px'; }
+
+function tbEdit(o, opts = {}) {
+  if (!state.account && !state.demo) return status('Bitte zuerst mit Microsoft anmelden oder „Demo“ wählen.', 'error');
+  const now = new Date(), today = dayKey(now), draft = tbDraftGet(o), src = draft || o || {};
+  const ed = tb.ed = {
+    o, kind: src.kind || opts.kind || 'eintrag', tags: [...(src.tags || [])], weather: o ? o.weather || null : null, dirty: !!draft,
+    imgs: o ? o.images.map(i => ({ ...i })) : [], removed: []
+  };
+  const date = src.date || opts.date || today;
+  const time = src.time != null ? src.time : (date === today ? hhmm(now) : '');
+  const hint = h('p', { class: 'dlg-hint' });
+  const say = (text, kind) => { hint.className = 'dlg-hint' + (kind ? ' ' + kind : ''); hint.replaceChildren(...[].concat(text || [])); };
+
+  const kindSeg = h('div', { class: 'segmented' }, Object.entries(TB_KIND).map(([k, label]) => h('button', {
+    type: 'button', 'aria-selected': String(ed.kind === k),
+    onclick: e => { ed.kind = k; kindSeg.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b === e.currentTarget))); tbDirty(); }
+  }, label)));
+  const fDate = h('input', { type: 'date', value: date, required: true, 'aria-label': 'Datum', oninput: tbDirty });
+  const fTime = h('input', { type: 'time', value: time, 'aria-label': 'Uhrzeit', oninput: tbDirty });
+  const fTitle = h('input', { class: 'jr-title-in', placeholder: 'Überschrift (optional)', 'aria-label': 'Überschrift', value: src.title || '', oninput: tbDirty });
+  const fText = h('textarea', { class: 'jr-text-in', rows: '8', placeholder: 'Was war heute? …  (#tag setzt ein Tag, **fett**, - Liste)', 'aria-label': 'Text', oninput: () => { tbGrow(fText); tbDirty(); } });
+  fText.value = src.text || '';
+  ed.read = () => ({ kind: ed.kind, date: fDate.value, time: fTime.value, title: fTitle.value, text: fText.value, tags: [...ed.tags] });
+
+  /* Bilder */
+  const strip = h('div', { class: 'jr-strip' });
+  const renderStrip = () => {
+    strip.replaceChildren(...ed.imgs.map(i => h('figure', {},
+      h('img', i.url ? { src: i.url, alt: '' } : { 'data-img': i.id + '-k.jpg', alt: '' }),
+      h('button', { type: 'button', class: 'jr-x', title: 'Bild entfernen', 'aria-label': 'Bild entfernen', onclick: () => { ed.imgs = ed.imgs.filter(x => x !== i); if (!i.fresh) ed.removed.push(i.id); renderStrip(); tbDirty(); } }, '×'))));
+    tbFillImages(strip);
+  };
+  const addFiles = async input => {
+    const files = [...input.files]; input.value = ''; if (!files.length) return;
+    say(files.length === 1 ? 'Bild wird vorbereitet …' : `${files.length} Bilder werden vorbereitet …`);
+    const errs = [];
+    for (const f of files) {
+      try {
+        const big = await tbResize(f, 2000, 0.85), small = await tbResize(f, 480, 0.8);
+        ed.imgs.push({ id: tbId('b'), w: big.w, h: big.h, fresh: true, full: big.blob, thumb: small.blob, url: URL.createObjectURL(small.blob) });
+      } catch (e) { errs.push(errText(e)); }
+    }
+    renderStrip(); tbDirty(); say(errs.join(' '), errs.length ? 'error' : '');
+  };
+  const fFiles = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: e => addFiles(e.target) });
+  const fCam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden', onchange: e => addFiles(e.target) });
+
+  /* Tags */
+  const tagBox = h('div', { class: 'jr-tagedit' });
+  const fTag = h('input', { placeholder: ed.tags.length ? 'Tag …' : 'Tags, z. B. natur, familie …', list: 'jrTagList', 'aria-label': 'Tag hinzufügen' });
+  const addTag = () => { const v = fTag.value.replace(/,/g, ' ').trim(); fTag.value = ''; if (!v) return; ed.tags = tbTagsOf([...ed.tags, ...v.split(/\s+/)], ''); renderTags(); tbDirty(); };
+  fTag.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ',' || e.key === ' ') { e.preventDefault(); addTag(); }
+    else if (e.key === 'Backspace' && !fTag.value && ed.tags.length) { ed.tags.pop(); renderTags(); tbDirty(); }
+  });
+  fTag.addEventListener('blur', addTag);
+  const renderTags = () => tagBox.replaceChildren(...ed.tags.map(t => h('span', { class: 'jr-tag on' }, '#' + t, h('button', { type: 'button', class: 'jr-tag-x', 'aria-label': 'Tag entfernen', onclick: () => { ed.tags = ed.tags.filter(x => x !== t); renderTags(); tbDirty(); } }, '×'))), fTag);
+
+  /* Wetter (nur bei neuen Einträgen von heute, Ort aus der Wetteranzeige) */
+  const wxBox = h('span', { class: 'jr-wx' });
+  const renderWx = () => wxBox.replaceChildren(...(ed.weather ? [h('span', { title: tbWxTitle(ed.weather) }, tbWx(ed.weather) + ' ' + ed.weather.place), h('button', { type: 'button', class: 'jr-tag-x', title: 'Wetter nicht speichern', onclick: () => { ed.weather = null; renderWx(); tbDirty(); } }, '×')] : []));
+  if (!o && date === today) tbWeatherNow().then(w => { if (w && tb.ed === ed) { ed.weather = w; renderWx(); } });
+
+  /* Diktieren */
+  let mic = null;
+  if (tbCanDictate()) mic = h('button', { type: 'button', class: 'ghost jr-mic', title: 'Diktieren (Sprache → Text)', onclick: () => tbDictate(fText, mic, say) }, '🎤 Diktieren');
+  const micHint = !mic && HOST ? h('span', { class: 'muted small', title: 'Windows-Spracheingabe' }, 'Diktieren: Windows-Taste + H') : null;
+
+  const form = h('form', { class: 'jr-form', autocomplete: 'off', onsubmit: e => { e.preventDefault(); tbSave(say); } },
+    h('div', { class: 'dlg-head' }, h('h2', {}, o ? 'Bearbeiten' : 'Neu'), kindSeg),
+    h('div', { class: 'jr-when' }, fDate, fTime, wxBox),
+    fTitle, fText,
+    h('div', { class: 'jr-tools' },
+      MOBILE ? h('button', { type: 'button', class: 'ghost', onclick: () => fCam.click() }, '📷 Foto') : null,
+      h('button', { type: 'button', class: 'ghost', onclick: () => fFiles.click() }, MOBILE ? '🖼 Bilder' : '🖼 Bilder hinzufügen'),
+      mic, micHint, fFiles, fCam),
+    strip,
+    h('label', { class: 'jr-taglabel' }, 'Tags', tagBox),
+    hint,
+    h('div', { class: 'dlg-actions' },
+      o ? h('button', { type: 'button', class: 'ghost danger-text', onclick: () => tbDelete(o, say) }, 'Löschen') : null,
+      h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'ghost', onclick: tbLeaveDlg }, 'Abbrechen'),
+      h('button', { type: 'submit', class: 'primary jr-save' }, 'Speichern')));
+  form.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); tbSave(say); } });
+
+  const d = $('jrDlg');
+  d.className = 'dlg jr-dlg edit';
+  d.replaceChildren(form);
+  renderStrip(); renderTags(); renderWx();
+  tbShowDlg();
+  tbGrow(fText);
+  if (draft) say(['Entwurf vom ' + new Date(draft.at || Date.now()).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) + ' wiederhergestellt. ',
+    h('button', { type: 'button', class: 'linkish', onclick: () => { tbDraftClear(); ed.dirty = false; tbEdit(o, opts); } }, 'Verwerfen')]);
+  if (!MOBILE) fText.focus();
+}
+
+async function tbSave(say) {
+  const ed = tb.ed; if (!ed) return;
+  const f = ed.read(), text = f.text.replace(/\s+$/, ''), title = f.title.trim();
+  if (!f.date) return say('Bitte ein Datum angeben.', 'error');
+  if (!text && !title && !ed.imgs.length) return say('Bitte etwas schreiben oder ein Bild hinzufügen.', 'error');
+  const now = new Date().toISOString(), o = ed.o;
+  const obj = {
+    v: 1, ...(o || {}), id: o ? o.id : tbId(f.kind === 'notiz' ? 'n' : 'e'), kind: f.kind, date: f.date, time: f.time, title, text,
+    tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h })),
+    weather: !o && f.date !== dayKey(new Date()) ? null : ed.weather, created: o ? o.created : now, updated: now
+  };
+  const btn = $('jrDlg').querySelector('.jr-save'); btn.disabled = true;
+  try {
+    const fresh = ed.imgs.filter(i => i.fresh);
+    for (let n = 0; n < fresh.length; n++) {
+      const i = fresh[n];
+      say(fresh.length > 1 ? `Bild ${n + 1} von ${fresh.length} wird hochgeladen …` : 'Bild wird hochgeladen …');
+      await tbStore.saveImg(i.id + '.jpg', i.full);
+      await tbStore.saveImg(i.id + '-k.jpg', i.thumb);
+      if (!state.demo) { tbDb.set(tbKey('img:' + i.id + '.jpg'), i.full); tbDb.set(tbKey('img:' + i.id + '-k.jpg'), i.thumb); }
+      tb.urls.set(i.id + '-k.jpg', Promise.resolve(i.url));
+      i.fresh = false; i.full = i.thumb = null;
+    }
+    say('Wird gespeichert …');
+    await tbStore.saveObj(obj);
+    tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj);
+    await tbPushIndex([tbMeta(obj)]);
+    for (const id of ed.removed) { tbStore.delImg(id + '.jpg').catch(() => { }); tbStore.delImg(id + '-k.jpg').catch(() => { }); }
+    tbDraftClear(); clearTimeout(tbDraftTimer); ed.dirty = false;
+    tbLeaveDlg(); tbRefreshViews();
+    status(state.demo ? 'Gespeichert (Demo – nur in diesem Fenster).' : 'Im Tagebuch gespeichert.');
+  } catch (e) {
+    say('Speichern fehlgeschlagen: ' + errText(e) + (state.demo ? '' : ' – der Text bleibt als Entwurf erhalten.'), 'error');
+  } finally { btn.disabled = false; }
+}
+
+async function tbDelete(o, say) {
+  const name = o.title || `${TB_KIND[o.kind]} vom ${tbShortDate(o.date)}`;
+  if (!confirm(`„${name}“ löschen?` + (state.demo ? '' : '\nText und Bilder kommen in den Papierkorb von OneDrive und lassen sich dort wiederherstellen.'))) return;
+  try {
+    say('Wird gelöscht …');
+    await tbPushIndex([{ id: o.id, deleted: true, updated: new Date().toISOString() }]);
+    tb.objs.delete(o.id);
+    await tbStore.delObj(o.id).catch(() => { });
+    for (const i of o.images) { tbStore.delImg(i.id + '.jpg').catch(() => { }); tbStore.delImg(i.id + '-k.jpg').catch(() => { }); }
+    tbDraftClear(); if (tb.ed) tb.ed.dirty = false;
+    tbLeaveDlg(); tbRefreshViews(); status('Gelöscht.');
+  } catch (e) { say('Löschen fehlgeschlagen: ' + errText(e), 'error'); }
+}
+
+/* ---------- Diktieren (Spracherkennung des Browsers; im Windows-Fenster stattdessen Windows-Taste + H) ---------- */
+const tbSR = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+const tbCanDictate = () => !!tbSR() && !HOST;
+function tbStopDictation() { const r = tb.rec; if (r) { r.wanted = false; try { r.stop(); } catch { } } }
+function tbSpoken(t) {
+  return t.replace(/\s*\bneuer absatz\b\s*/gi, '\n\n').replace(/\s*\bneue zeile\b\s*/gi, '\n');
+}
+function tbDictate(ta, btn, say) {
+  if (tb.rec) { tbStopDictation(); return; }
+  const SR = tbSR(), r = new SR();
+  r.lang = 'de-DE'; r.interimResults = true; r.continuous = false; r.wanted = true;   // kurze Abschnitte, die sich selbst fortsetzen (auf Android zuverlässiger)
+  let before = ta.value.slice(0, ta.selectionEnd ?? ta.value.length), after = ta.value.slice(ta.selectionEnd ?? ta.value.length);
+  const join = (a, b) => {
+    if (!b.trim()) return a;
+    b = b.trim();
+    if (!a || /[.!?:\n]\s*$/.test(a)) b = b.charAt(0).toUpperCase() + b.slice(1);
+    return a + (!a || /[\s\n]$/.test(a) || /^\n/.test(b) ? '' : ' ') + b;
+  };
+  const show = interim => { ta.value = before + (interim ? (before && !/\s$/.test(before) ? ' ' : '') + interim : '') + after; tbGrow(ta); };
+  r.onresult = e => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i];
+      if (res.isFinal) { before = join(before, tbSpoken(res[0].transcript)); tbDirty(); }
+      else interim += res[0].transcript;
+    }
+    show(interim);
+  };
+  r.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { r.wanted = false; say('Das Mikrofon ist nicht freigegeben. Alternativ das Mikrofon der Handy-Tastatur benutzen.', 'error'); }
+    else if (e.error === 'network') { r.wanted = false; say('Die Spracherkennung ist gerade nicht erreichbar.', 'error'); }
+  };
+  r.onend = () => {
+    show('');
+    if (r.wanted && tb.rec === r && $('jrDlg').open) { try { r.start(); return; } catch { } }
+    tb.rec = null; btn.classList.remove('on'); btn.textContent = '🎤 Diktieren';
+  };
+  try { r.start(); } catch (e) { return say('Diktieren ließ sich nicht starten: ' + errText(e), 'error'); }
+  tb.rec = r; btn.classList.add('on'); btn.textContent = '■ Diktat beenden';
+  say('Sprich jetzt – „neuer Absatz“ beginnt einen neuen Absatz.');
+}
+
+/* ---------- Demo ---------- */
+function tbPaint(seed) {
+  const pals = [['#9ec5e8', '#f4e7d3', '#f6d28b', '#6f8f72'], ['#2f3e66', '#d98c6a', '#f3b56a', '#3c4a3e'], ['#cfd9e3', '#eef2f5', '#ffffff', '#93a6a0'], ['#6aa0c8', '#d9ecf5', '#fff1b8', '#4e7a5a']];
+  const [a, b, sun, hill] = pals[seed % pals.length], c = document.createElement('canvas'); c.width = 1200; c.height = 900;
+  const g = c.getContext('2d'), sky = g.createLinearGradient(0, 0, 0, 900); sky.addColorStop(0, a); sky.addColorStop(1, b);
+  g.fillStyle = sky; g.fillRect(0, 0, 1200, 900);
+  g.fillStyle = sun; g.beginPath(); g.arc(300 + seed * 170 % 600, 330, 70, 0, 7); g.fill();
+  for (let l = 0; l < 3; l++) {
+    g.fillStyle = hill; g.globalAlpha = 0.45 + l * 0.25; g.beginPath(); g.moveTo(0, 900);
+    for (let x = 0; x <= 1200; x += 20) g.lineTo(x, 560 + l * 90 + Math.sin((x + seed * 97 + l * 300) / (140 + l * 40)) * (50 - l * 10));
+    g.lineTo(1200, 900); g.fill();
+  }
+  g.globalAlpha = 1;
+  return new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+}
+function tbDemo() {
+  if (tb.demo) return tb.demo;
+  const d = tb.demo = { index: { v: 1, items: {} }, objs: {}, imgs: {} }, t = startOfDay(new Date());
+  const wx = (code, temp) => { const [icon, text] = wmo(code); return { icon, text, temp, place: 'Freiburg' }; };
+  let n = 0;
+  const add = (days, time, kind, title, text, tags, pics, weather) => {
+    const id = 'demo' + (++n), images = [];
+    for (let i = 0; i < pics; i++) { const img = 'demobild' + n + '_' + i; d.imgs[img + '.jpg'] = tbPaint(n * 3 + i); images.push({ id: img, w: 1200, h: 900 }); }
+    const at = addDays(t, -days).toISOString();
+    const o = { v: 1, id, kind, date: dayKey(addDays(t, -days)), time, title, text, tags: tbTagsOf(tags, text), images, weather: weather || null, created: at, updated: at };
+    d.objs[id] = o; d.index.items[id] = tbMeta(o);
+  };
+  add(0, '07:45', 'eintrag', 'Raureif am Feldrand', 'Früh hinaus, alles weiß überzogen. Die Gräser stehen wie aus Glas.\n\nAuf dem Rückweg kam die Sonne durch – für einen Moment war alles still. #natur #morgen', [], 1, wx(1, -3));
+  add(1, '20:30', 'eintrag', 'Seminar und Nachklang', 'Gutes Gespräch über **Aufmerksamkeit** als Übung.\n- Frage nach dem Verhältnis von Wahrnehmung und Begriff\n- Beispiel aus der Gartenarbeit\n\nNoch lange darüber nachgedacht.', ['seminar', 'bildung'], 0, wx(3, 4));
+  add(1, '10:05', 'notiz', 'Gedanke zur Aufmerksamkeit', 'Aufmerksamkeit ist keine Menge, sondern eine Richtung. #idee #bildung', [], 0);
+  add(3, '16:20', 'eintrag', 'Adventsmarkt', 'Kerzenduft, Gedränge, warmer Apfelsaft. Zwei Bilder vom Abend. #advent', ['stadt'], 2, wx(61, 6));
+  add(5, '09:00', 'notiz', 'Lektüre: Wahrnehmung und Begriff', 'Kapitel 4 noch einmal lesen; Randnotizen übertragen. #lektüre', ['idee'], 0);
+  add(8, '15:10', 'eintrag', 'Ruhiger Sonntag', 'Langer Spaziergang am Fluss, danach Tee und Musik. #natur', [], 1, wx(2, 7));
+  return d;
+}
+
+/* ---------- Bedienelemente verbinden (aus bind() in app.js) ---------- */
+function tbBind() {
+  try { tb.layout = localStorage.getItem('mw-tb-layout') === 'raster' ? 'raster' : 'liste'; } catch { }
+  $('journalBtn').onclick = tbOpenJournal; $('tbOpenBtn').onclick = tbOpenJournal;
+  $('jrBack').onclick = tbCloseJournal;
+  $('jrNewEntry').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
+  $('jrFab').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
+  $('jrNewNote').onclick = () => tbEdit(null, { kind: 'notiz', date: tb.filter.day || undefined });
+  $('tbWriteBtn').onclick = () => tbEdit(null, { kind: 'eintrag', date: dayKey(state.anchor) });
+  $('jrSearch').addEventListener('input', e => { tb.filter.q = e.target.value; tb.shown = 40; tbRender(); });
+  $('jrKind').querySelectorAll('button').forEach(b => { b.onclick = () => { tb.filter.kind = b.dataset.kind; tb.shown = 40; tbRender(); }; });
+  $('jrLayout').querySelectorAll('button').forEach(b => { b.onclick = () => { tb.layout = b.dataset.layout; try { localStorage.setItem('mw-tb-layout', tb.layout); } catch { } tbRender(); }; });
+  const dlg = $('jrDlg');
+  dlg.addEventListener('cancel', e => { e.preventDefault(); tbLeaveDlg(); });
+  dlg.addEventListener('click', e => {
+    if (e.target === dlg && dlg.classList.contains('read')) return tbLeaveDlg();   // Klick neben die Einzelansicht schließt sie
+    const t = e.target.closest('.jr-text [data-tag]'); if (t) tbFilterTag(t.dataset.tag);
+  });
+  window.addEventListener('popstate', tbPop);
+  window.addEventListener('beforeunload', () => { if (tb.ed && tb.ed.dirty && !state.demo) { try { localStorage.setItem(TB_DRAFT, JSON.stringify({ base: tb.ed.o ? tb.ed.o.id : null, baseUpdated: tb.ed.o ? tb.ed.o.updated : null, at: Date.now(), ...tb.ed.read() })); } catch { } } });
+}

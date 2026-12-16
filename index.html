@@ -36,6 +36,7 @@
     <button id="weather" class="weather" title="Wetter"></button>
 
     <div class="actions">
+      <button id="journalBtn" class="ghost" title="Tagebuch: Einträge, Notizen, Bilder">✎ Tagebuch</button>
       <button id="demoBtn" class="ghost">Demo</button>
       <button id="refreshBtn" class="icon-btn" title="Aktualisieren (F5)" aria-label="Aktualisieren" disabled>↻</button>
       <button id="loginBtn" class="primary">Mit Microsoft anmelden</button>
@@ -92,8 +93,15 @@
 
       <section class="card diary-card">
         <div class="card-head"><h2>Tagebuch</h2><span id="diaryDay" class="count"></span></div>
-        <p id="diaryTarget" class="muted small">OneNote · Persönlich › Tagebuch</p>
-        <div class="row"><button id="diaryBtn" class="primary" disabled>Tagebuch-Seite anlegen</button></div>
+        <div id="tbDay" class="tb-day"></div>
+        <div class="row">
+          <button id="tbWriteBtn" class="primary" disabled>Eintrag schreiben</button>
+          <button id="tbOpenBtn" class="ghost" disabled>Alle Einträge</button>
+        </div>
+        <div class="row tb-onenote">
+          <button id="diaryBtn" class="ghost" disabled>OneNote-Seite anlegen</button>
+          <span id="diaryTarget" class="muted small">OneNote · Persönlich › Tagebuch</span>
+        </div>
       </section>
 
       <section class="card onenote-card">
@@ -158,7 +166,37 @@
     </div>
   </form>
 </dialog>
+<section id="journal" class="journal" aria-label="Tagebuch">
+  <header class="jr-top">
+    <button id="jrBack" class="ghost" title="Zurück zum Plan">‹ Plan</button>
+    <h1>Tagebuch</h1>
+    <input id="jrSearch" type="search" placeholder="Suchen …" aria-label="Im Tagebuch suchen">
+    <div class="segmented" id="jrKind" role="group" aria-label="Art">
+      <button data-kind="" aria-selected="true">Alle</button>
+      <button data-kind="eintrag" aria-selected="false">Einträge</button>
+      <button data-kind="notiz" aria-selected="false">Notizen</button>
+    </div>
+    <div class="segmented" id="jrLayout" role="group" aria-label="Darstellung">
+      <button data-layout="liste" aria-selected="true" title="Untereinander">Liste</button>
+      <button data-layout="raster" aria-selected="false" title="Als Raster">Raster</button>
+    </div>
+    <span class="spacer"></span>
+    <button id="jrNewNote" class="ghost">+ Notiz</button>
+    <button id="jrNewEntry" class="primary">+ Eintrag</button>
+  </header>
+  <div class="jr-body">
+    <aside class="jr-side">
+      <section class="card jr-cal" id="jrCal"></section>
+      <section class="card jr-tagcard"><div class="card-head"><h2>Tags</h2></div><div id="jrTags" class="jr-tagcloud"></div></section>
+    </aside>
+    <main id="jrList" class="jr-list"></main>
+  </div>
+  <button id="jrFab" class="primary jr-fab" aria-label="Neuer Eintrag">+</button>
+</section>
+<dialog id="jrDlg" class="dlg jr-dlg"></dialog>
+<datalist id="jrTagList"></datalist>
 <script src="config.js"></script>
+<script src="tagebuch.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
