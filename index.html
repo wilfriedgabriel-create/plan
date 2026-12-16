@@ -183,6 +183,7 @@
     </div>
     <button id="jrToday" class="ghost" title="Zurück zu heute – Auswahl und Suche aufheben">Heute</button>
     <span class="spacer"></span>
+    <button id="jrNoteWin" class="ghost hidden" title="Eigenes kleines Notizfenster öffnen – bleibt offen, wenn das Journal klein gemacht wird">⧉ Notizfenster</button>
     <button id="jrNewNote" class="ghost">+ Notiz</button>
     <button id="jrNewEntry" class="primary">+ Eintrag</button>
   </header>
@@ -197,6 +198,12 @@
   </div>
   <button id="jrFab" class="primary jr-fab" aria-label="Neuer Eintrag">+</button>
 </section>
+<div id="quickBar" class="quick-bar">
+  <b class="quick-title"><svg class="quill" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 3.8c-4.9-.6-9.6 1.9-12 6.3L6 14.3l-2.4 5.9.8.8 5.9-2.4 4.2-2.2c4.4-2.4 6.9-7.1 6.3-12zM6 18l3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Notiz</b>
+  <span class="spacer"></span>
+  <button id="quickPin" class="ghost quick-pin" aria-pressed="false" title="Immer im Vordergrund halten">📌 Vordergrund</button>
+  <button id="quickJournal" class="ghost" title="Das Journal-Fenster nach vorn holen">Journal ↗</button>
+</div>
 <dialog id="jrDlg" class="dlg jr-dlg"></dialog>
 <datalist id="jrTagList"></datalist>
 <script src="config.js"></script>

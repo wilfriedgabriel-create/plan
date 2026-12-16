@@ -6,6 +6,7 @@ const G = 'https://graph.microsoft.com/v1.0';
 const SCOPES = ['User.Read', 'Calendars.Read', 'Tasks.ReadWrite', 'Notes.ReadWrite', 'MailboxSettings.Read', 'offline_access'];
 const WRITE_CAL = ['Calendars.ReadWrite']; // wird erst beim ersten Anlegen/Ändern/Löschen eines Termins angefordert
 const HOST = window.chrome && window.chrome.webview ? window.chrome.webview : null; // Desktop-Fenster
+const QUICK = new URLSearchParams(location.search).get('notiz') === '1'; // eigenes Notizfenster im Desktop-Programm
 const MOBILE = !HOST && /Android|iPhone|iPad/i.test(navigator.userAgent); // Handy: Anmeldung per Weiterleitung statt Aufklappfenster
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin';
 const DAY_NAMES = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
@@ -1197,6 +1198,7 @@ async function init() {
   await store.init();
   document.body.classList.toggle('web', !store.remote);   // ohne Desktop-Programm (Handy, Web): Astro-Uhr und Seelenkalender ausblenden
   document.body.classList.toggle('phone', MOBILE);        // Handy: nur Tagesansicht als Liste
+  document.body.classList.toggle('quick', QUICK);         // Notizfenster: nur der Editor
   // Handy/Web: Oberfläche für den Start ohne Netz bereithalten (sw.js); im Windows-Fenster nicht nötig
   if ('serviceWorker' in navigator && !HOST && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
   loadWeather(); locate();
@@ -1211,6 +1213,7 @@ async function init() {
   msalApp = new msal.PublicClientApplication({ auth: { clientId: C.clientId, authority: 'https://login.microsoftonline.com/consumers', redirectUri: C.redirectUri }, cache: { cacheLocation: 'localStorage' } });
   if (MOBILE) { try { await msalApp.handleRedirectPromise(); } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); } }
   const cached = msalApp.getAllAccounts();
+  if (QUICK) { if (cached.length) { state.account = cached[0]; setSignedIn(true); tbQuickStart(); } else status('Bitte zuerst im Journal-Fenster mit Microsoft anmelden.', 'busy'); return; }
   if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); tbSharePending(); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); }
   else status('Bitte mit Microsoft anmelden.', 'busy');
 }

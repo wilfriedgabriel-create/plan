@@ -589,6 +589,17 @@ button.linkish{padding:0;border:0;background:none;color:var(--accent-strong);tex
 #jrToday{font-weight:600}
 .jr-cal-title{white-space:nowrap;padding:2px 4px;font-size:13px;border-radius:6px;font-weight:700;color:inherit}
 .jr-cal-title:hover{background:var(--accent-soft);color:var(--accent-strong)}
+/* Notizfenster (eigenes Fenster im Desktop-Programm, index.html?notiz=1) */
+.quick-bar{display:none}
+body.quick > :not(#quickBar):not(#jrDlg):not(script){display:none!important}
+body.quick{overflow:hidden}
+body.quick .quick-bar{display:flex;align-items:center;gap:6px;position:fixed;top:0;left:0;right:0;height:46px;padding:0 10px 0 14px;background:var(--surface);border-bottom:1px solid var(--line);z-index:3}
+.quick-title{display:flex;align-items:center;gap:6px;font-size:14px}
+.quick-title .quill{width:17px;height:17px;color:var(--accent-strong)}
+body.quick .quick-bar .status{position:fixed;left:12px;right:12px;top:52px;max-width:none;z-index:4;text-align:center}
+.quick-pin[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent-strong);border-color:var(--accent)}
+body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;height:auto;max-height:none;margin:0;border:0;border-radius:0;box-shadow:none;overflow:auto}
+
 /* Archiv (Jahre, Monate), Jahresansicht, An diesem Tag */
 .jr-ar summary{display:flex;align-items:baseline;justify-content:space-between;cursor:pointer;list-style:none;margin-bottom:6px}
 .jr-ar summary::-webkit-details-marker{display:none}

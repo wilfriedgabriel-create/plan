@@ -335,7 +335,7 @@ function tbCloseJournal() { if (tb.jrPushed) history.back(); else tbHide(); }
 function tbResume() { try { if (localStorage.getItem('mw-journal') === '1') tbOpenJournal(); } catch { } }
 function tbShowDlg() {
   const d = $('jrDlg');
-  if (!d.open) { d.showModal(); history.pushState({ tb: 'dlg' }, ''); tb.dlgPushed = true; }
+  if (!d.open) { if (QUICK) d.show(); else { d.showModal(); history.pushState({ tb: 'dlg' }, ''); tb.dlgPushed = true; } }
   d.scrollTop = 0;
 }
 function tbCloseDlg() {   // true = geschlossen
@@ -955,6 +955,30 @@ function tbSharePending() {
   tbEdit(null, { kind: 'notiz', title: s.title, text: s.text });
   status('Geteilter Text ist als neue Notiz geöffnet – prüfen und speichern.');
 }
+/* ---------- Notizfenster (Desktop): nur der Editor, nach dem Speichern gleich die nächste leere Notiz ---------- */
+async function tbQuickStart() {
+  $('quickBar').append($('status'));
+  const pin = $('quickPin'); let on = false;
+  const setPin = v => {
+    on = v; pin.setAttribute('aria-pressed', String(v));
+    pin.title = v ? 'Bleibt im Vordergrund – zum Ausschalten klicken' : 'Immer im Vordergrund halten';
+    try { localStorage.setItem('mw-notiz-oben', v ? '1' : '0'); } catch { }
+    if (HOST) HOST.postMessage('notiz:oben:' + (v ? 1 : 0));
+  };
+  pin.onclick = () => setPin(!on);
+  try { setPin(localStorage.getItem('mw-notiz-oben') !== '0'); } catch { setPin(true); }
+  $('quickJournal').onclick = () => { if (HOST) HOST.postMessage('app:journal'); };
+  $('jrDlg').addEventListener('close', () => setTimeout(tbQuickNew, 0));
+  if (!state.demo) {
+    status('Tagebuch wird geladen …', 'busy');
+    await tbLoad(true);
+    if (!tb.loaded) return status('Das Tagebuch konnte nicht geladen werden – bitte im Journal-Fenster anmelden und das Notizfenster neu öffnen.', 'error');
+    status('');
+  }
+  tbQuickNew();
+}
+function tbQuickNew() { if (!$('jrDlg').open && (state.account || state.demo)) tbEdit(null, { kind: 'notiz' }); }
+
 function tbDraftGet(o) {
   if (state.demo) return null;
   try {
@@ -1052,7 +1076,10 @@ function tbEdit(o, opts = {}) {
     const a = fText.selectionStart, v = fText.value, ls = v.lastIndexOf('\n', a - 1) + 1, line = v.slice(ls, a);
     fText.setRangeText(line.trim() ? '\n[ ] ' : '[ ] ', a, fText.selectionEnd, 'end'); fText.focus(); tbGrow(fText); tbDirty();
   } }, '☐ Aufgabe');
-  ed.read = () => ({ kind: ed.kind, date: fDate.value, time: fTime.value, title: fTitle.value, text: fText.value, tags: [...ed.tags] });
+  // Notizfenster: kein Datum zum Wählen – neue Notizen bekommen immer den Augenblick des Speicherns
+  const quickNow = QUICK && !o;
+  if (quickNow) { fDate.hidden = true; fTime.hidden = true; }
+  ed.read = () => { const n = new Date(); return { kind: ed.kind, date: quickNow ? dayKey(n) : fDate.value, time: quickNow ? hhmm(n) : fTime.value, title: fTitle.value, text: fText.value, tags: [...ed.tags] }; };
 
   /* Bilder */
   const strip = h('div', { class: 'jr-strip' });
@@ -1281,6 +1308,7 @@ function tbBind() {
   $('jrNewEntry').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
   $('jrFab').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
   $('jrToday').onclick = tbToday;
+  if (HOST && !QUICK) { $('jrNoteWin').classList.remove('hidden'); $('jrNoteWin').onclick = () => HOST.postMessage('app:notiz'); }
   $('jrNewNote').onclick = () => tbEdit(null, { kind: 'notiz', date: tb.filter.day || undefined });
   $('tbWriteBtn').onclick = () => tbEdit(null, { kind: 'notiz', date: dayKey(state.anchor) });
   $('jrSearch').addEventListener('input', e => tbSearch(e.target.value));
