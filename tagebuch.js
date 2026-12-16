@@ -220,8 +220,8 @@ function tbFindByTitle(t) {
   return tbLive().filter(m => tbNorm(m.title) === t).sort((a, b) => b.date.localeCompare(a.date))[0] || null;
 }
 const tbTitleOf = m => m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind];
-const tbExcerpt = t => String(t || '').replace(tbLinkRe, '$1').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
-const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), updated: o.updated });
+const tbExcerpt = t => String(t || '').replace(tbLinkRe, '$1').replace(/\[ \]\s/g, '☐ ').replace(/\[>\]\s/g, '☑ ').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
+const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, updated: o.updated });
 const tbLive = () => Object.values(tb.index.items).filter(m => !m.deleted);
 function tbShortDate(k) { const d = parseDay(k); return fmtDate(d, d.getFullYear() === new Date().getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }); }
 const tbLongDate = k => fmtDate(parseDay(k), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -233,6 +233,8 @@ function tbOpenLink(t) {
 }
 function tbRich(text) {
   const inline = s => esc(s)
+    .replace(/^(\s*(?:[-•*]\s+)?)\[ \]\s+/, '$1<span class="jr-cb" title="Wird beim Speichern zur Aufgabe in Microsoft To Do">☐</span> ')
+    .replace(/^(\s*(?:[-•*]\s+)?)\[&gt;\]\s+/, '$1<span class="jr-cb done" title="In Microsoft To Do eingetragen">☑</span> ')
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
     .replace(tbTagRe, '$1<button type="button" class="jr-tag" data-tag="$2">#$2</button>')
@@ -289,6 +291,85 @@ function tbPop() {
     return;
   }
   if (tb.open && tb.jrPushed) { tb.jrPushed = false; tbHide(); }
+}
+
+/* ---------- Kalender und Aufgaben (Outlook, Microsoft To Do) ---------- */
+const tbTimeOf = e => e.isAllDay ? 'ganztägig' : `${fmtTime(evStart(e))} – ${fmtTime(evEnd(e))}`;
+async function tbEventsOn(day) {   // Termine eines Tages; teilt den Zwischenspeicher der Tagesansicht
+  const start = parseDay(day), end = addDays(start, 1), key = 'day' + day;
+  if (state.demo) return demoApply(demoEvents(start, end), start, end);
+  if (!state.account) return [];
+  if (state.cache.has(key)) return state.cache.get(key);
+  const list = await graphAll(`/me/calendarView?startDateTime=${encodeURIComponent(start.toISOString())}&endDateTime=${encodeURIComponent(end.toISOString())}&$orderby=start/dateTime&$top=100&$select=id,subject,start,end,isAllDay,location,categories,type,isOrganizer`);
+  state.cache.set(key, list); return list;
+}
+async function tbAddTask(title, day) {   // neue Aufgabe in der gewählten To-Do-Liste, fällig am Tag
+  const listId = $('taskList').value;
+  if (state.demo) { state.tasks.push({ id: 'demo' + Date.now() + Math.random().toString(36).slice(2, 5), title, listName: 'Aufgaben', dueDateTime: { dateTime: new Date(day + 'T12:00').toISOString().slice(0, -1), timeZone: 'UTC' } }); render(); return; }
+  if (!listId) throw new Error('Keine Aufgabenliste gefunden.');
+  const t = await graph(`/me/todo/lists/${listId}/tasks`, jsonBody('POST', { title, dueDateTime: { dateTime: day + 'T00:00:00', timeZone: TZ } }));
+  state.tasks.push({ ...t, listId, listName: (state.lists.find(l => l.id === listId) || {}).displayName }); render();
+}
+// „[ ] Text“-Zeilen werden beim Speichern zu To-Do-Aufgaben und danach als „[>] Text“ markiert
+async function tbTasksFromText(text, day) {
+  const re = /^(\s*(?:[-•*]\s+)?)\[ \]\s+(.+)$/gm, found = [...text.matchAll(re)];
+  if (!found.length || (!state.account && !state.demo)) return { text, n: 0, err: null };
+  let n = 0, err = null;
+  for (const m of found) {
+    try { await tbAddTask(m[2].trim(), day); n++; text = text.replace(m[0], m[1] + '[>] ' + m[2]); }
+    catch (e) { err = e; break; }
+  }
+  return { text, n, err };
+}
+function tbDayPanel(day) {
+  const box = h('section', { class: 'jr-daypanel' }), today = dayKey(new Date());
+  const go = n => { tb.filter.day = dayKey(addDays(parseDay(day), n)); tb.shown = 40; tbRender(); };
+  const evHost = h('div', { class: 'jr-dp-list' }, h('span', { class: 'muted small' }, 'Termine werden geladen …'));
+  const tkHost = h('div', { class: 'jr-dp-list' });
+  const fTask = h('input', { placeholder: 'Neue Aufgabe für diesen Tag …', 'aria-label': 'Neue Aufgabe' });
+  const addForm = h('form', { class: 'jr-dp-add', autocomplete: 'off', onsubmit: async e => {
+    e.preventDefault(); const t = fTask.value.trim(); if (!t) return;
+    fTask.disabled = true;
+    try { await tbAddTask(t, day); fTask.value = ''; renderTasks(); status('Aufgabe angelegt.'); }
+    catch (err) { status('Aufgabe konnte nicht angelegt werden: ' + errText(err), 'error'); }
+    finally { fTask.disabled = false; fTask.focus(); }
+  } }, fTask, h('button', { class: 'primary add-btn', type: 'submit', title: 'Aufgabe anlegen', 'aria-label': 'Aufgabe anlegen' }, '+'));
+  const renderTasks = () => {
+    const d0 = parseDay(day), ts = state.tasks.filter(t => { const d = taskDue(t); return d && (+d === +d0 || (day === today && d < d0)); })
+      .sort((a, b) => taskDue(a) - taskDue(b) || a.title.localeCompare(b.title, 'de'));
+    tkHost.replaceChildren(...ts.map(t => {
+      const cb = h('input', { type: 'checkbox', 'aria-label': t.title + ' erledigen' }), over = taskDue(t) < d0;
+      const row = h('label', { class: 'jr-dp-task' }, cb, h('span', {}, t.title), over ? h('span', { class: 'due overdue' }, fmtDate(taskDue(t), { day: '2-digit', month: '2-digit' })) : null);
+      cb.addEventListener('change', async () => { await completeTask(t, row, cb); setTimeout(renderTasks, 400); });
+      return row;
+    }));
+    if (!ts.length) tkHost.replaceChildren(h('span', { class: 'muted small' }, 'Keine fälligen Aufgaben.'));
+  };
+  renderTasks();
+  tbEventsOn(day).then(list => {
+    const evs = list.filter(e => evDays(e).includes(day)).sort((a, b) => (b.isAllDay ? 1 : 0) - (a.isAllDay ? 1 : 0) || evStart(a) - evStart(b));
+    evHost.replaceChildren(...evs.map(e => {
+      const notes = tbLive().filter(m => m.event && m.event.id === e.id);
+      return h('div', { class: 'jr-dp-ev', style: eventColor(e) ? `--c:${eventColor(e)}` : null },
+        h('span', { class: 'jr-dp-time' }, tbTimeOf(e)),
+        h('span', { class: 'jr-dp-title' }, e.subject || '(Ohne Titel)', e.location && e.location.displayName ? h('span', { class: 'muted small' }, ' · ' + e.location.displayName) : null),
+        notes.map(m => h('button', { type: 'button', class: 'jr-dp-note', title: 'Öffnen', onclick: () => tbRead(m.id) }, '✎ ' + tbTitleOf(m))),
+        h('button', { type: 'button', class: 'ghost jr-dp-write', title: 'Notiz zu diesem Termin schreiben', onclick: () => tbEdit(null, { kind: 'notiz', date: day, event: e, title: e.subject || '' }) }, '+ Notiz'));
+    }));
+    if (!evs.length) evHost.replaceChildren(h('span', { class: 'muted small' }, 'Keine Termine.'));
+  }, err => evHost.replaceChildren(h('span', { class: 'dlg-hint error' }, 'Termine nicht verfügbar: ' + errText(err))));
+  box.append(
+    h('div', { class: 'jr-dp-head' },
+      h('button', { class: 'icon-btn', title: 'Vortag', 'aria-label': 'Vortag', onclick: () => go(-1) }, '‹'),
+      h('h2', {}, day === today ? 'Heute, ' + fmtDate(parseDay(day), { day: 'numeric', month: 'long' }) : tbLongDate(day)),
+      h('button', { class: 'icon-btn', title: 'Folgetag', 'aria-label': 'Folgetag', onclick: () => go(1) }, '›'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'ghost', title: 'Termin im Outlook-Kalender anlegen', onclick: () => openEventDialog({ date: parseDay(day) }) }, '+ Termin'),
+      h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag', date: day }) }, '+ Eintrag')),
+    h('div', { class: 'jr-dp-cols' },
+      h('div', {}, h('h4', {}, 'Termine'), evHost),
+      h('div', {}, h('h4', {}, 'Aufgaben'), tkHost, addForm)));
+  return box;
 }
 
 /* ---------- Volltextsuche: lädt die Objekte einmal (danach aus dem Zwischenspeicher) und durchsucht Titel, Text, Tags ---------- */
@@ -357,7 +438,8 @@ function tbCardText(m, cover) {
       h('span', { class: 'jr-kind' }, TB_KIND[m.kind] || m.kind),
       cover ? h('span', {}, tbShortDate(m.date)) : null,
       m.time ? h('span', {}, m.time) : null,
-      m.weather ? h('span', { title: tbWxTitle(m.weather) }, tbWx(m.weather)) : null),
+      m.weather ? h('span', { title: tbWxTitle(m.weather) }, tbWx(m.weather)) : null,
+      m.event ? h('span', { class: 'jr-evtag', title: 'Termin: ' + m.event.subject }, '📅 ' + m.event.subject) : null),
     m.title ? h('h3', {}, m.title) : null,
     tbSnippet(m) || (m.excerpt ? h('p', { class: 'jr-excerpt' }, m.excerpt) : null),
     !cover && imgs.length ? h('div', { class: 'jr-thumbs' }, imgs.slice(0, 4).map(i => h('img', { 'data-img': i + '-k.jpg', alt: '' })), imgs.length > 4 ? h('span', { class: 'jr-more' }, '+' + (imgs.length - 4)) : null) : null,
@@ -375,6 +457,7 @@ function tbRender() {
   if (f.q.trim()) chips.push(h('span', { class: 'jr-chip plain' }, `„${f.q.trim()}“`,
     tb.ftState && tb.ftState.done < tb.ftState.total ? h('span', { class: 'muted small' }, ` · Volltext ${tb.ftState.done} von ${tb.ftState.total} …`) : null));
   const out = [];
+  if ((state.account || state.demo) && (f.day || (!chips.length && !f.kind))) out.push(tbDayPanel(f.day || today));
   if (chips.length) out.push(h('div', { class: 'jr-filters' }, chips, h('span', { class: 'muted small' }, all.length === 1 ? '1 Objekt' : all.length + ' Objekte')));
   if (!all.length) {
     out.push(h('div', { class: 'jr-empty' }, !tb.loaded ? 'Das Tagebuch wird geladen …'
@@ -442,7 +525,14 @@ function tbRenderDayCard() {
   const can = !!(state.account || state.demo);
   $('tbWriteBtn').disabled = !can; $('tbOpenBtn').disabled = !can;
 }
-function tbRefreshViews() { tbRender(); tbRenderDayCard(); }
+function tbRefreshViews() { tbRender(); tbRenderDayCard(); renderSelection(); }
+// In der Karte „Termin und OneNote“: Tagebuch-Notizen zum gewählten Termin
+function tbEventNotes(e) {
+  if (!state.account && !state.demo) return null;
+  const notes = tbLive().filter(m => m.event && m.event.id === e.id);
+  return h('div', { class: 'tb-evnotes' }, notes.map(m => h('button', { class: 'tb-day-item', onclick: () => tbRead(m.id) }, h('span', { class: 'tb-day-title' }, '✎ ' + tbTitleOf(m)))),
+    h('button', { class: 'ghost', onclick: () => tbEdit(null, { kind: 'notiz', date: dayKey(evStart(e)), event: e, title: e.subject || '' }) }, '✎ Notiz im Tagebuch'));
+}
 
 /* ---------- Einzelansicht ---------- */
 async function tbRead(id) {
@@ -458,7 +548,8 @@ async function tbRead(id) {
     d.replaceChildren(h('div', { class: 'jr-read' },
       h('div', { class: 'jr-read-head' },
         h('div', { class: 'jr-meta' }, h('span', { class: 'jr-kind' }, TB_KIND[o.kind]), h('span', {}, tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '')),
-          o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + ' · ' + o.weather.place) : null),
+          o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + ' · ' + o.weather.place) : null,
+          o.event ? h('span', { class: 'jr-evtag' }, '📅 ' + o.event.subject + (o.event.when ? ' · ' + o.event.when : '')) : null),
         h('span', { class: 'spacer' }),
         h('button', { class: 'ghost', onclick: () => tbEdit(o) }, 'Bearbeiten'),
         h('button', { class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')),
@@ -512,6 +603,7 @@ function tbEdit(o, opts = {}) {
   const now = new Date(), today = dayKey(now), draft = tbDraftGet(o), src = draft || o || {};
   const ed = tb.ed = {
     o, kind: src.kind || opts.kind || 'eintrag', tags: [...(src.tags || [])], weather: o ? o.weather || null : null, dirty: !!draft,
+    event: o ? o.event || null : opts.event ? { id: opts.event.id, subject: opts.event.subject || '', when: tbTimeOf(opts.event) } : null,
     imgs: o ? o.images.map(i => ({ ...i })) : [], removed: []
   };
   const date = src.date || opts.date || today;
@@ -523,10 +615,27 @@ function tbEdit(o, opts = {}) {
     type: 'button', 'aria-selected': String(ed.kind === k),
     onclick: e => { ed.kind = k; kindSeg.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b === e.currentTarget))); tbDirty(); }
   }, label)));
-  const fDate = h('input', { type: 'date', value: date, required: true, 'aria-label': 'Datum', oninput: tbDirty });
+  const fDate = h('input', { type: 'date', value: date, required: true, 'aria-label': 'Datum', oninput: () => { tbDirty(); loadEvSel(); } });
+  /* Termin des Tages (Outlook) */
+  const fEvent = h('select', { class: 'jr-evsel', 'aria-label': 'Termin', title: 'Mit einem Termin dieses Tages verknüpfen', onchange: () => {
+    const v = fEvent.value, e = (fEvent._list || []).find(x => x.id === v);
+    ed.event = e ? { id: e.id, subject: e.subject || '', when: tbTimeOf(e) } : v && ed.event && ed.event.id === v ? ed.event : null; tbDirty();
+  } });
+  const loadEvSel = () => {
+    const day = fDate.value, keep = ed.event;
+    const fill = list => {
+      const evs = list.filter(e => evDays(e).includes(day)).sort((a, b) => evStart(a) - evStart(b)); fEvent._list = evs;
+      const opts2 = [h('option', { value: '' }, evs.length ? '📅 Kein Termin' : '📅 Keine Termine an diesem Tag'), ...evs.map(e => h('option', { value: e.id }, (e.isAllDay ? '' : fmtTime(evStart(e)) + ' ') + (e.subject || '(Ohne Titel)')))];
+      if (keep && !evs.some(e => e.id === keep.id)) opts2.push(h('option', { value: keep.id }, '📅 ' + keep.subject));
+      fEvent.replaceChildren(...opts2); fEvent.value = keep ? keep.id : '';
+    };
+    if (!day || (!state.account && !state.demo)) { fEvent.classList.add('hidden'); return; }
+    fEvent.classList.remove('hidden'); fill([]);
+    tbEventsOn(day).then(list => { if (fDate.value === day && tb.ed === ed) fill(list); }, () => { });
+  };
   const fTime = h('input', { type: 'time', value: time, 'aria-label': 'Uhrzeit', oninput: tbDirty });
   const fTitle = h('input', { class: 'jr-title-in', placeholder: 'Überschrift (optional)', 'aria-label': 'Überschrift', value: src.title || opts.title || '', oninput: tbDirty });
-  const fText = h('textarea', { class: 'jr-text-in', rows: '8', placeholder: 'Was war heute? …  (#tag setzt ein Tag, [[Titel]] verknüpft, **fett**, - Liste)', 'aria-label': 'Text', oninput: () => { tbGrow(fText); tbDirty(); renderSug(); } });
+  const fText = h('textarea', { class: 'jr-text-in', rows: '8', placeholder: 'Was war heute? …  (#tag, [[Titel]] verknüpft, [ ] Aufgabe → To Do, **fett**, - Liste)', 'aria-label': 'Text', oninput: () => { tbGrow(fText); tbDirty(); renderSug(); } });
   fText.value = src.text || '';
   /* Verknüpfen: nach „[[“ erscheinen passende Titel */
   const sug = h('div', { class: 'jr-suggest hidden', role: 'listbox' });
@@ -560,6 +669,10 @@ function tbEdit(o, opts = {}) {
     if (!sel) renderSug();
   } }, '🔗 Verknüpfen');
 
+  const taskBtn = h('button', { type: 'button', class: 'ghost', title: 'Zeile „[ ] …“ wird beim Speichern zur Aufgabe in Microsoft To Do (fällig am Datum oben)', onmousedown: e => e.preventDefault(), onclick: () => {
+    const a = fText.selectionStart, v = fText.value, ls = v.lastIndexOf('\n', a - 1) + 1, line = v.slice(ls, a);
+    fText.setRangeText(line.trim() ? '\n[ ] ' : '[ ] ', a, fText.selectionEnd, 'end'); fText.focus(); tbGrow(fText); tbDirty();
+  } }, '☐ Aufgabe');
   ed.read = () => ({ kind: ed.kind, date: fDate.value, time: fTime.value, title: fTitle.value, text: fText.value, tags: [...ed.tags] });
 
   /* Bilder */
@@ -608,12 +721,12 @@ function tbEdit(o, opts = {}) {
 
   const form = h('form', { class: 'jr-form', autocomplete: 'off', onsubmit: e => { e.preventDefault(); tbSave(say); } },
     h('div', { class: 'dlg-head' }, h('h2', {}, o ? 'Bearbeiten' : 'Neu'), kindSeg),
-    h('div', { class: 'jr-when' }, fDate, fTime, wxBox),
+    h('div', { class: 'jr-when' }, fDate, fTime, fEvent, wxBox),
     fTitle, fText, sug,
     h('div', { class: 'jr-tools' },
       MOBILE ? h('button', { type: 'button', class: 'ghost', onclick: () => fCam.click() }, '📷 Foto') : null,
       h('button', { type: 'button', class: 'ghost', onclick: () => fFiles.click() }, MOBILE ? '🖼 Bilder' : '🖼 Bilder hinzufügen'),
-      linkBtn, mic, micHint, fFiles, fCam),
+      linkBtn, taskBtn, mic, micHint, fFiles, fCam),
     strip,
     h('label', { class: 'jr-taglabel' }, 'Tags', tagBox),
     hint,
@@ -627,7 +740,7 @@ function tbEdit(o, opts = {}) {
   const d = $('jrDlg');
   d.className = 'dlg jr-dlg edit';
   d.replaceChildren(form);
-  renderStrip(); renderTags(); renderWx();
+  renderStrip(); renderTags(); renderWx(); loadEvSel();
   tbShowDlg();
   tbGrow(fText);
   if (draft) say(['Entwurf vom ' + new Date(draft.at || Date.now()).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) + ' wiederhergestellt. ',
@@ -637,13 +750,13 @@ function tbEdit(o, opts = {}) {
 
 async function tbSave(say) {
   const ed = tb.ed; if (!ed) return;
-  const f = ed.read(), text = f.text.replace(/\s+$/, ''), title = f.title.trim();
+  const f = ed.read(), title = f.title.trim(); let text = f.text.replace(/\s+$/, '');
   if (!f.date) return say('Bitte ein Datum angeben.', 'error');
   if (!text && !title && !ed.imgs.length) return say('Bitte etwas schreiben oder ein Bild hinzufügen.', 'error');
   const now = new Date().toISOString(), o = ed.o;
   const obj = {
     v: 1, ...(o || {}), id: o ? o.id : tbId(f.kind === 'notiz' ? 'n' : 'e'), kind: f.kind, date: f.date, time: f.time, title, text,
-    tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h })),
+    event: ed.event || null, tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h })),
     weather: !o && f.date !== dayKey(new Date()) ? null : ed.weather, created: o ? o.created : now, updated: now
   };
   const btn = $('jrDlg').querySelector('.jr-save'); btn.disabled = true;
@@ -658,6 +771,9 @@ async function tbSave(say) {
       tb.urls.set(i.id + '-k.jpg', Promise.resolve(i.url));
       i.fresh = false; i.full = i.thumb = null;
     }
+    const tk = await tbTasksFromText(text, f.date);
+    if (tk.n) { obj.text = text = tk.text; $('jrDlg').querySelector('.jr-text-in').value = text; }
+    if (tk.err) throw new Error('Aufgabe konnte nicht angelegt werden: ' + errText(tk.err));
     say('Wird gespeichert …');
     await tbStore.saveObj(obj);
     tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj);
@@ -665,7 +781,8 @@ async function tbSave(say) {
     for (const id of ed.removed) { tbStore.delImg(id + '.jpg').catch(() => { }); tbStore.delImg(id + '-k.jpg').catch(() => { }); }
     tbDraftClear(); clearTimeout(tbDraftTimer); ed.dirty = false;
     tbLeaveDlg(); tbRefreshViews();
-    status(state.demo ? 'Gespeichert (Demo – nur in diesem Fenster).' : 'Im Tagebuch gespeichert.');
+    const tkMsg = tk.n ? (tk.n === 1 ? ' 1 Aufgabe in To Do angelegt.' : ` ${tk.n} Aufgaben in To Do angelegt.`) : '';
+    status((state.demo ? 'Gespeichert (Demo – nur in diesem Fenster).' : 'Im Tagebuch gespeichert.') + tkMsg);
   } catch (e) {
     say('Speichern fehlgeschlagen: ' + errText(e) + (state.demo ? '' : ' – der Text bleibt als Entwurf erhalten.'), 'error');
   } finally { btn.disabled = false; }
@@ -784,5 +901,6 @@ function tbBind() {
     const l = e.target.closest('.jr-text [data-link]'); if (l) tbOpenLink(l.dataset.link);
   });
   window.addEventListener('popstate', tbPop);
+  $('eventDlg').addEventListener('close', () => { if (tb.open) setTimeout(tbRender, 50); });
   window.addEventListener('beforeunload', () => { if (tb.ed && tb.ed.dirty && !state.demo) { try { localStorage.setItem(TB_DRAFT, JSON.stringify({ base: tb.ed.o ? tb.ed.o.id : null, baseUpdated: tb.ed.o ? tb.ed.o.updated : null, at: Date.now(), ...tb.ed.read() })); } catch { } } });
 }

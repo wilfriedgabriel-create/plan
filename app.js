@@ -565,7 +565,8 @@ function renderSelection() {
   host.className = 'selection'; host.style.cssText = color ? `--c:${color}` : '';
   host.replaceChildren(h('div', { class: 'sel-title' }, e.subject || '(Ohne Titel)'), h('div', { class: 'sel-meta' }, when),
     e.location?.displayName && h('div', { class: 'sel-meta' }, e.location.displayName),
-    (e.categories || []).length > 0 && h('div', { class: 'tags' }, e.categories.map(c => h('span', { class: 'tag', style: state.categoryMap[c] ? `--c:${state.categoryMap[c]}` : null }, c))));
+    (e.categories || []).length > 0 && h('div', { class: 'tags' }, e.categories.map(c => h('span', { class: 'tag', style: state.categoryMap[c] ? `--c:${state.categoryMap[c]}` : null }, c))),
+    tbEventNotes(e));
   $('createPageBtn').classList.toggle('hidden', !!link); $('openPageBtn').classList.toggle('hidden', !link);
   $('sectionSelect').closest('.field').classList.toggle('hidden', !!link);
 }
