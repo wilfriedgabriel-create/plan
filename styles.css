@@ -567,6 +567,9 @@ button.linkish{padding:0;border:0;background:none;color:var(--accent-strong);tex
 .jr-net-legend .dot.eintrag{background:var(--ink-2)}.jr-net-legend .dot.notiz{background:#c9a227}
 .jr-net-legend .ln{width:16px;height:2px;background:#c9a227;display:inline-block;margin-left:8px}
 
+#jrToday{font-weight:600}
+.jr-cal-title{padding:2px 6px;border-radius:6px;font-weight:700;font-size:inherit;color:inherit}
+.jr-cal-title:hover{background:var(--accent-soft);color:var(--accent-strong)}
 /* Archiv (Jahre, Monate), Jahresansicht, An diesem Tag */
 .jr-ar summary{display:flex;align-items:baseline;justify-content:space-between;cursor:pointer;list-style:none;margin-bottom:6px}
 .jr-ar summary::-webkit-details-marker{display:none}

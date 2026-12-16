@@ -771,10 +771,26 @@ function tbRender() {
       group.cards.append(tbCard(m, false));
     }
   }
-  if (tb.layout !== 'netz' && all.length > items.length) out.push(h('div', { class: 'jr-moreload' }, h('button', { class: 'ghost', onclick: () => { tb.shown += 40; tbRender(); } }, `Weitere ${Math.min(40, all.length - items.length)} zeigen`)));
+  if (tb.layout !== 'netz' && all.length > items.length) out.push(h('div', { class: 'jr-moreload' }, h('button', { class: 'ghost', onclick: () => tbMore() }, `Weitere ${Math.min(40, all.length - items.length)} zeigen`)));
   list.replaceChildren(...out);
   tbFillImages(list);
   tbRenderCal(); tbRenderTags(); tbRenderArchive();
+  // beim Scrollen von selbst nachladen, sobald das Ende der Liste in Sicht kommt
+  if (tbMoreObs) tbMoreObs.disconnect();
+  const more = list.querySelector('.jr-moreload');
+  if (more && 'IntersectionObserver' in window) (tbMoreObs = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) tbMore(); }, { rootMargin: '600px 0px' })).observe(more);
+}
+let tbMoreObs = null;
+function tbMore() {
+  const list = $('jrList'), top = list.scrollTop, wtop = window.scrollY;
+  if (tbMoreObs) tbMoreObs.disconnect();
+  tb.shown += 40; tbRender();
+  list.scrollTop = top; window.scrollTo(0, wtop);
+}
+function tbToday() {   // alle Auswahl aufheben und zum heutigen Tag oben in der Liste
+  const f = tb.filter; f.day = ''; f.period = ''; f.tag = ''; tb.shown = 40; tb.month = null; tb.archYear = '';
+  if (f.q) { f.q = ''; $('jrSearch').value = ''; tbSearch(''); } else tbRender();
+  $('jrList').scrollTop = 0; window.scrollTo(0, 0);
 }
 function tbRenderCal() {
   const host = $('jrCal'), base = tb.month || startOfDay(new Date());
@@ -792,7 +808,7 @@ function tbRenderCal() {
   host.replaceChildren(
     h('div', { class: 'jr-cal-head' },
       h('button', { class: 'icon-btn', 'aria-label': 'Vormonat', onclick: () => { tb.month = new Date(y, mo - 1, 1); tbRenderCal(); } }, '‹'),
-      h('b', {}, fmtDate(first, { month: 'long', year: 'numeric' })),
+      h('button', { type: 'button', class: 'jr-cal-title', title: 'Alle Einträge dieses Monats zeigen', onclick: () => tbSetPeriod(dayKey(first).slice(0, 7)) }, fmtDate(first, { month: 'long', year: 'numeric' })),
       h('button', { class: 'icon-btn', 'aria-label': 'Nächster Monat', onclick: () => { tb.month = new Date(y, mo + 1, 1); tbRenderCal(); } }, '›')),
     h('div', { class: 'jr-cal-grid' }, DAY_NAMES.map(n => h('span', { class: 'jr-cal-n' }, n)), cells),
     (() => {   // ganzen Monat (mit den gewählten Filtern außer dem Tag) als eine OneNote-Seite
@@ -1200,6 +1216,7 @@ function tbBind() {
   $('jrBack').onclick = tbCloseJournal;
   $('jrNewEntry').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
   $('jrFab').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });
+  $('jrToday').onclick = tbToday;
   $('jrNewNote').onclick = () => tbEdit(null, { kind: 'notiz', date: tb.filter.day || undefined });
   $('tbWriteBtn').onclick = () => tbEdit(null, { kind: 'notiz', date: dayKey(state.anchor) });
   $('jrSearch').addEventListener('input', e => tbSearch(e.target.value));
