@@ -441,13 +441,13 @@ function tbDayPanel(day) {
   host.replaceChildren(det);
 }
 
-/* ---------- Bilder im Lesefenster: eines groß, mehrere nebeneinander zum Wischen ---------- */
+/* ---------- Bilder im Lesefenster: mehrere nebeneinander, immer eines ganz sichtbar, Pfeile und Wischen ---------- */
 function tbPhotoStrip(images) {
   const pics = images.map(i => h('img', { 'data-img': i.id + '.jpg', width: i.w, height: i.h, alt: '', onclick: e => e.currentTarget.classList.toggle('zoom') }));
   if (images.length < 2) return h('div', { class: 'jr-photos' }, pics);
   const track = h('div', { class: 'jr-strip-track' }, pics);
   const count = h('span', { class: 'jr-strip-n' }, '1 / ' + images.length);
-  const go = dir => { const w = track.clientWidth * 0.8; track.scrollBy({ left: dir * w, behavior: 'smooth' }); };
+  const go = dir => track.scrollBy({ left: dir * track.clientWidth, behavior: 'smooth' });
   const prev = h('button', { type: 'button', class: 'jr-strip-btn prev', 'aria-label': 'Vorheriges Bild', onclick: () => go(-1) }, '‹');
   const next = h('button', { type: 'button', class: 'jr-strip-btn next', 'aria-label': 'Nächstes Bild', onclick: () => go(1) }, '›');
   const upd = () => {
@@ -456,7 +456,7 @@ function tbPhotoStrip(images) {
     count.textContent = (n + 1) + ' / ' + images.length;
     prev.disabled = track.scrollLeft < 4; next.disabled = track.scrollLeft + track.clientWidth > track.scrollWidth - 4;
   };
-  track.addEventListener('scroll', () => requestAnimationFrame(upd), { passive: true });
+  track.addEventListener('scroll', upd, { passive: true });
   track.addEventListener('keydown', e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); go(e.key === 'ArrowRight' ? 1 : -1); } });
   track.tabIndex = 0;
   setTimeout(upd, 0);

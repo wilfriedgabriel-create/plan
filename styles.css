@@ -475,15 +475,16 @@ button.linkish{padding:0;border:0;background:none;color:var(--accent-strong);tex
 .jr-photos img{width:100%;height:auto;border-radius:12px;background:var(--line-soft);cursor:zoom-in}
 .jr-photos img.zoom{position:fixed;inset:0;z-index:5;width:100%;height:100%;object-fit:contain;background:rgba(0,0,0,.92);border-radius:0;cursor:zoom-out}
 .jr-strip{position:relative;display:block}
-.jr-strip-track{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:thin;padding-bottom:6px;outline:none}
-.jr-strip-track img{flex:none;width:auto;height:min(58vh,440px);max-width:88%;object-fit:cover;scroll-snap-align:start}
+.jr-strip-track{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;outline:none;border-radius:12px;background:var(--line-soft)}
+.jr-strip-track::-webkit-scrollbar{display:none}
+.jr-strip-track img{flex:0 0 100%;width:100%;max-width:100%;height:min(58vh,440px);object-fit:contain;border-radius:0;scroll-snap-align:start;scroll-snap-stop:always}
 .jr-strip-track img.zoom{height:100%;max-width:none;width:100%;object-fit:contain}
 .jr-strip-btn{position:absolute;top:calc(50% - 22px);width:34px;height:34px;border-radius:50%;border:0;background:rgba(255,255,255,.88);box-shadow:var(--shadow);font-size:20px;line-height:1;color:var(--ink)}
 .jr-strip-btn.prev{left:8px}.jr-strip-btn.next{right:8px}
 .jr-strip-btn:disabled{opacity:0;pointer-events:none}
 .jr-strip-n{position:absolute;right:10px;top:8px;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.55);color:#fff;font-size:11.5px;font-variant-numeric:tabular-nums}
 @media (hover:none){.jr-strip-btn{display:none}}
-@media (max-width:640px){.jr-strip-track img{height:min(48vh,340px);max-width:92%}}
+@media (max-width:640px){.jr-strip-track img{height:min(48vh,340px)}}
 
 @media (max-width:980px){
   .jr-body{display:block;overflow:auto}
