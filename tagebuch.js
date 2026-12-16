@@ -107,6 +107,65 @@ const tbStore = {
   async delImg(name) { if (state.demo) return; await tbDrive.del('bilder/' + name); }
 };
 
+/* ---------- Ohne Netz schreiben: Postausgang auf dem Gerät, wird übertragen, sobald wieder Verbindung besteht ---------- */
+const tbOnline = () => navigator.onLine && !tb.forceOffline;
+const tbOffline = e => !tbOnline() || (!!e && /no_network|networkerror|network error|failed to fetch|load failed|post_request_failed|endpoints_resolution|timed_out/i.test(String((e && (e.errorCode || e.message)) || e)));
+const tbMem = { box: [], imgs: new Map() };   // im Demomodus statt IndexedDB
+const tbOut = {
+  async get() { return state.demo ? tbMem.box.slice() : (await tbDb.get(tbKey('outbox'))) || []; },
+  async set(box) { if (state.demo) tbMem.box = box.slice(); else await tbDb.set(tbKey('outbox'), box); },
+  async putImg(name, blob) { if (state.demo) tbMem.imgs.set(name, blob); else await tbDb.set(tbKey('img:' + name), blob); },
+  async getImg(name) { return state.demo ? tbMem.imgs.get(name) : tbDb.get(tbKey('img:' + name)); }
+};
+async function tbQueueSave(obj, ed) {
+  const fresh = ed.imgs.filter(i => i.fresh);
+  for (const i of fresh) {
+    await tbOut.putImg(i.id + '.jpg', i.full); await tbOut.putImg(i.id + '-k.jpg', i.thumb);
+    tb.urls.set(i.id + '-k.jpg', Promise.resolve(i.url)); i.fresh = false; i.full = i.thumb = null;
+  }
+  const box = await tbOut.get(), prev = box.find(x => x.obj.id === obj.id);
+  const imgs = [...new Set([...(prev ? prev.imgs : []), ...fresh.map(i => i.id)])].filter(id => obj.images.some(x => x.id === id));
+  await tbOut.set([...box.filter(x => x.obj.id !== obj.id), { obj, imgs, removed: [...(prev ? prev.removed : []), ...ed.removed] }]);
+  tb.objs.set(obj.id, obj); if (!state.demo) await tbDb.set(tbKey('obj:' + obj.id), obj);
+  tb.index.items[obj.id] = { ...tbMeta(obj), pending: true };
+  if (!state.demo) tbDb.set(tbKey('index'), { index: tb.index, etag: tb.etag });
+}
+async function tbAddPending() {   // wartende Objekte im Verzeichnis anzeigen (nach dem Laden aus OneDrive)
+  for (const e of await tbOut.get()) tb.index.items[e.obj.id] = { ...tbMeta(e.obj), pending: true };
+}
+async function tbUploadImgs(ids) {
+  for (const id of ids) for (const suf of ['.jpg', '-k.jpg']) { const b = await tbOut.getImg(id + suf); if (b) await tbStore.saveImg(id + suf, b); }
+}
+let tbFlushing = null;
+function tbFlush() {
+  if ((!state.account && !state.demo) || !tbOnline()) return Promise.resolve(0);
+  return tbFlushing || (tbFlushing = (async () => {
+    const box = await tbOut.get(); let n = 0, tasks = 0;
+    while (box.length) {
+      const e = box[0], o = e.obj;
+      try {
+        const tk = await tbTasksFromText(o.text, o.date);
+        if (tk.n) { o.text = tk.text; tasks += tk.n; await tbOut.set(box); }
+        if (tk.err) throw tk.err;
+        await tbUploadImgs(e.imgs); e.imgs = []; await tbOut.set(box);
+        await tbStore.saveObj(o); tb.objs.set(o.id, o); if (!state.demo) tbDb.set(tbKey('obj:' + o.id), o);
+        await tbPushIndex([tbMeta(o)]);
+        for (const id of e.removed) { tbStore.delImg(id + '.jpg').catch(() => { }); tbStore.delImg(id + '-k.jpg').catch(() => { }); }
+        box.shift(); await tbOut.set(box); n++;
+      } catch (err) {
+        await tbOut.set(box);
+        if (!tbOffline(err)) status('Ohne Netz Geschriebenes konnte nicht übertragen werden: ' + errText(err), 'error');
+        break;
+      }
+    }
+    if (n) {
+      tbRefreshViews();
+      status((n === 1 ? 'Ein ohne Netz geschriebener Eintrag ist jetzt in OneDrive.' : `${n} ohne Netz geschriebene Einträge sind jetzt in OneDrive.`) + (tasks ? ` ${tasks} Aufgabe(n) in To Do angelegt.` : ''));
+    }
+    return n;
+  })().finally(() => { tbFlushing = null; }));
+}
+
 /* ---------- Verzeichnis laden und speichern (mit Abgleich, falls ein anderes Gerät gleichzeitig schreibt) ---------- */
 function tbMerge(a, b) {
   const items = { ...a.items };
@@ -115,12 +174,13 @@ function tbMerge(a, b) {
 }
 async function tbPushIndex(metas) {
   for (let i = 0; i < 4; i++) {
-    const next = { v: 1, items: { ...tb.index.items } };
+    const ids = new Set(metas.map(m => m.id)), pend = Object.values(tb.index.items).filter(m => m.pending && !ids.has(m.id));
+    const next = { v: 1, items: Object.fromEntries(Object.entries(tb.index.items).filter(([, m]) => !m.pending)) };
     metas.forEach(m => { next.items[m.id] = m; });
     try {
       const et = await tbStore.saveIndex(next, tb.etag);
-      tb.index = next; tb.etag = et;
-      if (!state.demo) tbDb.set(tbKey('index'), { index: next, etag: et });
+      tb.index = { v: 1, items: { ...next.items } }; pend.forEach(m => { tb.index.items[m.id] = m; }); tb.etag = et;
+      if (!state.demo) tbDb.set(tbKey('index'), { index: tb.index, etag: et });
       return;
     } catch (e) {
       if (!e.conflict) throw e;
@@ -131,7 +191,7 @@ async function tbPushIndex(metas) {
   throw new Error('Das Verzeichnis wurde gerade auf einem anderen Gerät geändert – bitte noch einmal speichern.');
 }
 async function tbLoad(interactive) {
-  if (state.demo) { if (!tb.loaded) { tb.index = tbDemo().index; tb.loaded = true; } tbRefreshViews(); return; }
+  if (state.demo) { if (!tb.loaded) { tb.index = tbDemo().index; tb.loaded = true; } await tbAddPending(); tbRefreshViews(); tbFlush(); return; }
   if (!state.account || !msalApp) return;
   if (tb.loadingP) { await tb.loadingP; if (!interactive || tb.loaded) return; }
   tb.loadingP = (async () => {
@@ -145,14 +205,15 @@ async function tbLoad(interactive) {
     try {
       const r = await tbStore.loadIndex();
       tb.index = r.index; tb.etag = r.etag; tb.loaded = true;
-      tbDb.set(tbKey('index'), { index: r.index, etag: r.etag });
-      tbRefreshViews();
+      await tbAddPending();
+      tbDb.set(tbKey('index'), { index: tb.index, etag: r.etag });
+      tbRefreshViews(); tbFlush();
     } catch (e) { if (interactive) status('Tagebuch konnte nicht geladen werden: ' + errText(e), 'error'); }
   })().finally(() => { tb.loadingP = null; });
   return tb.loadingP;
 }
 function tbReset() {
-  tb.index = { v: 1, items: {} }; tb.etag = null; tb.loaded = false; tb.demo = null; tb.objs.clear(); tb.ft.clear(); tb.ftHits = new Map(); tbFtRun++;
+  tb.index = { v: 1, items: {} }; tb.etag = null; tb.loaded = false; tb.demo = null; tbMem.box = []; tbMem.imgs.clear(); tb.objs.clear(); tb.ft.clear(); tb.ftHits = new Map(); tbFtRun++;
   tb.urls.forEach(p => p.then(u => u && URL.revokeObjectURL(u), () => { })); tb.urls.clear();
   tbRefreshViews();
 }
@@ -380,6 +441,87 @@ function tbDayPanel(day) {
   host.replaceChildren(det);
 }
 
+/* ---------- Ausgabe nach OneNote (Abschnitt „Tagebuch“ im Notizbuch „Persönlich“) ---------- */
+async function tbImgBlob(name) {
+  let b = state.demo ? null : await tbDb.get(tbKey('img:' + name));
+  if (!b) { b = await tbStore.loadImg(name); if (b && !state.demo) tbDb.set(tbKey('img:' + name), b); }
+  return b || null;
+}
+const tbPlainRich = t => tbRich(t).replace(/<button[^>]*>([\s\S]*?)<\/button>/g, '$1').replace(/<span class="jr-cb[^"]*"[^>]*>(.)<\/span>/g, '$1');
+function tbObjHtml(o, imgs) {
+  const when = tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '');
+  const meta = [TB_KIND[o.kind], when, o.weather ? `${o.weather.icon} ${o.weather.temp}° ${o.weather.place}` : '', o.event ? '📅 ' + o.event.subject : ''].filter(Boolean).map(esc).join(' · ');
+  return `<p style="color:#777;font-size:9pt">${meta}</p>${tbPlainRich(o.text)}`
+    + imgs.map(i => `<p><img src="name:${i.name}" width="${i.w}" alt="" /></p>`).join('')
+    + (o.tags.length ? `<p style="color:#4a6b8a">${o.tags.map(t => '#' + esc(t)).join(' ')}</p>` : '');
+}
+async function tbPostPage(title, created, body, parts) {
+  const sec = diarySection(); if (!sec) throw new Error('Der OneNote-Abschnitt „Tagebuch“ (Notizbuch „Persönlich“) wurde nicht gefunden.');
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body>${body}<p style="color:#999;font-size:8pt">Aus dem Tagebuch in Wilfrieds Journal</p></body></html>`;
+  if (!parts.length) return createPage(sec.id, html);
+  const fd = new FormData();   // Seite mit Bildern: mehrteilige Anfrage, die Bilder werden mit name:… eingebunden
+  fd.append('Presentation', new Blob([html], { type: 'text/html' }));
+  parts.forEach(p => fd.append(p.name, p.blob, p.name + '.jpg'));
+  return graph(`/me/onenote/sections/${sec.id}/pages`, { method: 'POST', body: fd });
+}
+async function tbPostWithFallback(title, created, html, parts, htmlNoImg) {
+  try { return await tbPostPage(title, created, html, parts); }
+  catch (e) { if (!parts.length || tbOffline(e)) throw e; return tbPostPage(title, created, htmlNoImg + '<p style="color:#999">(Die Bilder konnten nicht mit übertragen werden.)</p>', []); }
+}
+function tbCanOneNote() {
+  if (state.demo) { status('Im Demomodus gibt es keine Ausgabe nach OneNote.', 'error'); return false; }
+  if (!state.account) { status('Bitte zuerst anmelden.', 'error'); return false; }
+  if (!navigator.onLine) { status('Für die Ausgabe nach OneNote wird eine Internetverbindung gebraucht.', 'error'); return false; }
+  return true;
+}
+async function tbExportObj(o) {
+  if (!tbCanOneNote()) return;
+  if (o.onenote && !confirm('Neu nach OneNote ausgeben?\nDie bisherige OneNote-Seite wird dabei gelöscht und durch eine neue ersetzt.')) return;
+  status('Wird nach OneNote übertragen …', 'busy');
+  try {
+    const parts = [];
+    for (const [n, i] of o.images.entries()) { const b = await tbImgBlob(i.id + '.jpg'); if (b) parts.push({ name: 'bild' + n, blob: b, w: Math.min(i.w || 600, 600) }); }
+    const title = o.title || `${TB_KIND[o.kind]} – ${tbLongDate(o.date)}`, created = new Date(o.date + 'T' + (o.time || '12:00'));
+    const p = await tbPostWithFallback(title, created, tbObjHtml(o, parts), parts, tbObjHtml(o, []));
+    const old = o.onenote, obj = { ...o, onenote: pageLink(p), updated: new Date().toISOString() };
+    await tbStore.saveObj(obj); tb.objs.set(obj.id, obj); tbDb.set(tbKey('obj:' + obj.id), obj);
+    await tbPushIndex([tbMeta(obj)]);
+    if (old && old.pageId) graph(`/me/onenote/pages/${old.pageId}`, { method: 'DELETE' }).catch(() => { });
+    status('In OneNote ausgegeben (Persönlich › Tagebuch).');
+    if ($('jrDlg').open) tbRead(obj.id);
+  } catch (e) { status('Ausgabe nach OneNote fehlgeschlagen: ' + errText(e), 'error'); }
+}
+function tbRangeTitle(list, month) {
+  const f = tb.filter, a = parseDay(list[0].date), b = parseDay(list[list.length - 1].date);
+  let t = f.day && !month ? tbLongDate(f.day)
+    : list[0].date.slice(0, 7) === list[list.length - 1].date.slice(0, 7) ? fmtDate(a, { month: 'long', year: 'numeric' })
+    : `${fmtDate(a, { day: 'numeric', month: 'short' })} – ${fmtDate(b, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  if (f.tag) t += ' · #' + f.tag;
+  if (f.kind) t += ' · ' + (f.kind === 'notiz' ? 'Notizen' : 'Einträge');
+  return 'Tagebuch – ' + t;
+}
+async function tbExportRange(items, month) {
+  if (!items.length) return status('Nichts zum Ausgeben.', 'error');
+  if (!tbCanOneNote()) return;
+  const list = items.slice().sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || ''))).slice(0, 60), title = tbRangeTitle(list, month);
+  if (!confirm(`${list.length === 1 ? '1 Objekt' : list.length + ' Objekte'} als eine OneNote-Seite ausgeben?\n„${title}“ in Persönlich › Tagebuch` + (items.length > 60 ? '\n(Nur die ersten 60.)' : ''))) return;
+  status('Wird nach OneNote übertragen …', 'busy');
+  try {
+    const parts = []; let html = '', plain = '';
+    for (const m of list) {
+      const o = await tbGetObj(m.id), imgs = [];
+      for (const i of o.images.slice(0, 3)) {
+        if (parts.length >= 24) break;
+        const b = await tbImgBlob(i.id + '-k.jpg'); if (b) { const pp = { name: 'bild' + parts.length, blob: b, w: 240 }; parts.push(pp); imgs.push(pp); }
+      }
+      const head = `<h2>${esc(o.title || TB_KIND[o.kind])}</h2>`;
+      html += head + tbObjHtml(o, imgs); plain += head + tbObjHtml(o, []);
+    }
+    const p = await tbPostWithFallback(title, new Date(list[0].date + 'T12:00'), html, parts, plain);
+    status(`„${title}“ in OneNote ausgegeben.`); openOneNote(pageLink(p));
+  } catch (e) { status('Ausgabe nach OneNote fehlgeschlagen: ' + errText(e), 'error'); }
+}
+
 /* ---------- Netz: Tags, die gemeinsam vorkommen; wahlweise mit den Objekten und ihren [[Verknüpfungen]] ---------- */
 function tbGraphData(items, withObjs) {
   const nodes = new Map(), edges = new Map(), key = t => 't:' + tbNorm(t);
@@ -530,6 +672,7 @@ function tbCardText(m, cover) {
       h('span', { class: 'jr-kind' }, TB_KIND[m.kind] || m.kind),
       cover ? h('span', {}, tbShortDate(m.date)) : null,
       m.time ? h('span', {}, m.time) : null,
+      m.pending ? h('span', { class: 'jr-pending', title: 'Noch nicht in OneDrive – wird übertragen, sobald wieder Verbindung besteht' }, '⏳') : null,
       m.weather ? h('span', { title: tbWxTitle(m.weather) }, tbWx(m.weather)) : null,
       m.event ? h('span', { class: 'jr-evtag', title: 'Termin: ' + m.event.subject }, '📅 ' + m.event.subject) : null),
     m.title ? h('h3', {}, m.title) : null,
@@ -550,7 +693,8 @@ function tbRender() {
     tb.ftState && tb.ftState.done < tb.ftState.total ? h('span', { class: 'muted small' }, ` · Volltext ${tb.ftState.done} von ${tb.ftState.total} …`) : null));
   const out = [];
   tbDayPanel(f.day || today);
-  if (chips.length) out.push(h('div', { class: 'jr-filters' }, chips, h('span', { class: 'muted small' }, all.length === 1 ? '1 Objekt' : all.length + ' Objekte')));
+  if (chips.length) out.push(h('div', { class: 'jr-filters' }, chips, h('span', { class: 'muted small' }, all.length === 1 ? '1 Objekt' : all.length + ' Objekte'),
+    all.length ? h('button', { class: 'linkish small', title: 'Diese Auswahl als eine OneNote-Seite ausgeben', onclick: () => tbExportRange(all) }, '→ OneNote') : null));
   if (!all.length) {
     out.push(h('div', { class: 'jr-empty' }, !tb.loaded ? 'Das Tagebuch wird geladen …'
       : chips.length || f.kind ? (tb.ftState && tb.ftState.done < tb.ftState.total ? 'Volltext wird durchsucht …' : 'Nichts gefunden.') : h('span', {}, 'Noch keine Einträge. ', h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag' }) }, 'Ersten Eintrag schreiben'))));
@@ -596,7 +740,12 @@ function tbRenderCal() {
       h('button', { class: 'icon-btn', 'aria-label': 'Vormonat', onclick: () => { tb.month = new Date(y, mo - 1, 1); tbRenderCal(); } }, '‹'),
       h('b', {}, fmtDate(first, { month: 'long', year: 'numeric' })),
       h('button', { class: 'icon-btn', 'aria-label': 'Nächster Monat', onclick: () => { tb.month = new Date(y, mo + 1, 1); tbRenderCal(); } }, '›')),
-    h('div', { class: 'jr-cal-grid' }, DAY_NAMES.map(n => h('span', { class: 'jr-cal-n' }, n)), cells));
+    h('div', { class: 'jr-cal-grid' }, DAY_NAMES.map(n => h('span', { class: 'jr-cal-n' }, n)), cells),
+    (() => {   // ganzen Monat (mit den gewählten Filtern außer dem Tag) als eine OneNote-Seite
+      const mk = dayKey(first).slice(0, 7), f = tb.filter, tag = tbNorm(f.tag);
+      const items = tbLive().filter(m => m.date.slice(0, 7) === mk && (!f.kind || m.kind === f.kind) && (!tag || (m.tags || []).some(t => tbNorm(t) === tag)));
+      return items.length && state.account ? h('button', { class: 'linkish small jr-cal-on', title: 'Alle Einträge und Notizen dieses Monats als eine OneNote-Seite ausgeben', onclick: () => tbExportRange(items, true) }, 'Monat nach OneNote') : null;
+    })());
 }
 function tbRenderTags() {
   const count = new Map();
@@ -645,6 +794,8 @@ async function tbRead(id) {
           o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + ' · ' + o.weather.place) : null,
           o.event ? h('span', { class: 'jr-evtag' }, '📅 ' + o.event.subject + (o.event.when ? ' · ' + o.event.when : '')) : null),
         h('span', { class: 'spacer' }),
+        o.onenote ? h('button', { class: 'ghost', title: 'Die ausgegebene Seite in OneNote öffnen', onclick: async () => { await resolveLink(o.onenote); openOneNote(o.onenote); } }, 'In OneNote') : null,
+        h('button', { class: 'ghost', title: o.onenote ? 'Neu nach OneNote ausgeben (ersetzt die bisherige Seite)' : 'Als Seite in OneNote ausgeben (Persönlich › Tagebuch)', onclick: () => tbExportObj(o) }, o.onenote ? '↻' : '→ OneNote'),
         h('button', { class: 'ghost', onclick: () => tbEdit(o) }, 'Bearbeiten'),
         h('button', { class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')),
       o.title ? h('h2', { class: 'jr-read-title' }, o.title) : null,
@@ -854,7 +1005,16 @@ async function tbSave(say) {
     weather: !o && f.date !== dayKey(new Date()) ? null : ed.weather, created: o ? o.created : now, updated: now
   };
   const btn = $('jrDlg').querySelector('.jr-save'); btn.disabled = true;
+  const queued = async () => {   // ohne Netz: auf dem Gerät behalten und später übertragen
+    await tbQueueSave(obj, ed);
+    tbDraftClear(); clearTimeout(tbDraftTimer); ed.dirty = false;
+    tbLeaveDlg(); tbRefreshViews();
+    status('Ohne Netz gespeichert – wird übertragen, sobald wieder Verbindung besteht.');
+  };
   try {
+    if (!tbOnline()) return await queued();
+    const wait = (await tbOut.get()).find(x => x.obj.id === obj.id);   // war schon ohne Netz gespeichert: dessen Bilder mitnehmen
+    if (wait && wait.imgs.length) { say('Bilder werden nachgeladen …'); await tbUploadImgs(wait.imgs.filter(id => obj.images.some(x => x.id === id))); }
     const fresh = ed.imgs.filter(i => i.fresh);
     for (let n = 0; n < fresh.length; n++) {
       const i = fresh[n];
@@ -872,12 +1032,14 @@ async function tbSave(say) {
     await tbStore.saveObj(obj);
     tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj);
     await tbPushIndex([tbMeta(obj)]);
-    for (const id of ed.removed) { tbStore.delImg(id + '.jpg').catch(() => { }); tbStore.delImg(id + '-k.jpg').catch(() => { }); }
+    for (const id of [...ed.removed, ...(wait ? wait.removed : [])]) { tbStore.delImg(id + '.jpg').catch(() => { }); tbStore.delImg(id + '-k.jpg').catch(() => { }); }
+    if (wait) await tbOut.set((await tbOut.get()).filter(x => x.obj.id !== obj.id));
     tbDraftClear(); clearTimeout(tbDraftTimer); ed.dirty = false;
     tbLeaveDlg(); tbRefreshViews();
     const tkMsg = tk.n ? (tk.n === 1 ? ' 1 Aufgabe in To Do angelegt.' : ` ${tk.n} Aufgaben in To Do angelegt.`) : '';
     status((state.demo ? 'Gespeichert (Demo – nur in diesem Fenster).' : 'Im Tagebuch gespeichert.') + tkMsg);
   } catch (e) {
+    if (tbOffline(e)) { try { return await queued(); } catch { } }
     say('Speichern fehlgeschlagen: ' + errText(e) + (state.demo ? '' : ' – der Text bleibt als Entwurf erhalten.'), 'error');
   } finally { btn.disabled = false; }
 }
@@ -887,6 +1049,8 @@ async function tbDelete(o, say) {
   if (!confirm(`„${name}“ löschen?` + (state.demo ? '' : '\nText und Bilder kommen in den Papierkorb von OneDrive und lassen sich dort wiederherstellen.'))) return;
   try {
     say('Wird gelöscht …');
+    const box = await tbOut.get();
+    if (box.some(x => x.obj.id === o.id)) await tbOut.set(box.filter(x => x.obj.id !== o.id));   // nicht mehr übertragen
     await tbPushIndex([{ id: o.id, deleted: true, updated: new Date().toISOString() }]);
     tb.objs.delete(o.id);
     await tbStore.delObj(o.id).catch(() => { });
@@ -995,6 +1159,8 @@ function tbBind() {
     const l = e.target.closest('.jr-text [data-link]'); if (l) tbOpenLink(l.dataset.link);
   });
   window.addEventListener('popstate', tbPop);
+  window.addEventListener('online', () => tbFlush());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tbFlush(); });
   $('eventDlg').addEventListener('close', () => { if (tb.open) setTimeout(tbRender, 50); });
   window.addEventListener('beforeunload', () => { if (tb.ed && tb.ed.dirty && !state.demo) { try { localStorage.setItem(TB_DRAFT, JSON.stringify({ base: tb.ed.o ? tb.ed.o.id : null, baseUpdated: tb.ed.o ? tb.ed.o.updated : null, at: Date.now(), ...tb.ed.read() })); } catch { } } });
 }

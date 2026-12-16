@@ -1174,6 +1174,8 @@ async function init() {
   await store.init();
   document.body.classList.toggle('web', !store.remote);   // ohne Desktop-Programm (Handy, Web): Astro-Uhr und Seelenkalender ausblenden
   document.body.classList.toggle('phone', MOBILE);        // Handy: nur Tagesansicht als Liste
+  // Handy/Web: Oberfläche für den Start ohne Netz bereithalten (sw.js); im Windows-Fenster nicht nötig
+  if ('serviceWorker' in navigator && !HOST && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
   loadWeather(); locate();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) locate(); });
   const q = new URLSearchParams(location.search), deep = { eventId: q.get('eventId'), week: q.get('week') };
