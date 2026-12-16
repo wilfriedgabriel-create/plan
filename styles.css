@@ -468,7 +468,10 @@ button.linkish{padding:0;border:0;background:none;color:var(--accent-strong);tex
 .jr-read-head{display:flex;align-items:flex-start;gap:8px}
 .jr-read-head .jr-meta{font-size:13px;padding-top:7px}
 .jr-read-title{text-transform:none;letter-spacing:-.2px;color:var(--ink);font-weight:700;font-size:22px;font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;line-height:1.25}
-.jr-text{font-size:15.5px;line-height:1.65}
+.jr-text{font-size:15.5px;line-height:1.65;overflow-wrap:anywhere;hyphens:auto}
+.jr-text ol{margin:0 0 .8em;padding-left:1.6em}.jr-text li{margin:.15em 0}.jr-text li>ul,.jr-text li>ol{margin:.15em 0 .2em}
+.jr-read-title,.jr-card,.jr-excerpt{min-width:0;overflow-wrap:anywhere}
+.jr-read-head{flex-wrap:wrap}.jr-read-head button{white-space:nowrap}
 .jr-text p{margin:0 0 .8em}.jr-text p:last-child{margin-bottom:0}
 .jr-text ul{margin:0 0 .8em;padding-left:1.3em}
 .jr-text .jr-tag{font-size:inherit;padding:0 4px;background:none;color:var(--accent-strong)}

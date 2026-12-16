@@ -300,10 +300,29 @@ function tbRich(text) {
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
     .replace(tbTagRe, '$1<button type="button" class="jr-tag" data-tag="$2">#$2</button>')
     .replace(tbLinkRe, (_, t) => { const raw = tbUnesc(t); return `<button type="button" class="jr-link${tbFindByTitle(raw) ? '' : ' missing'}" data-link="${t}" title="${tbFindByTitle(raw) ? 'Öffnen' : 'Gibt es noch nicht – anlegen'}">${t}</button>`; });
-  return String(text || '').split(/\n{2,}/).map(block => {
-    const lines = block.split('\n');
-    if (lines.every(l => /^\s*[-•*]\s+/.test(l))) return '<ul>' + lines.map(l => '<li>' + inline(l.replace(/^\s*[-•*]\s+/, '')) + '</li>').join('') + '</ul>';
-    return '<p>' + lines.map(inline).join('<br>') + '</p>';
+  // Absätze; Zeilen mit „- “ oder „1. “ werden zu Listen, eingerückte Zeilen zu Unterpunkten
+  const item = /^(\s*)(?:([-•*])|(\d{1,3})[.)])\s+(.*)$/;
+  return String(text || '').replace(/\u200b/g, '').split(/\n{2,}/).map(block => {
+    let out = '', para = [], stack = [];   // stack: {tag, ind}
+    const flushP = () => { if (para.length) { out += '<p>' + para.map(inline).join('<br>') + '</p>'; para = []; } };
+    const close = ind => { while (stack.length && stack[stack.length - 1].ind > ind) out += '</li></' + stack.pop().tag + '>'; };
+    for (const l of block.split('\n')) {
+      const m = l.match(item);
+      if (!m) {
+        if (stack.length && /^\s+\S/.test(l)) { out += '<br>' + inline(l.trim()); continue; }   // Fortsetzung eines Punkts
+        close(-1); para.push(l); continue;
+      }
+      flushP();
+      const ind = m[1].replace(/\t/g, '    ').length, tag = m[2] ? 'ul' : 'ol';
+      close(ind);
+      const top = stack[stack.length - 1];
+      if (!top || ind > top.ind) { out += tag === 'ol' && m[3] !== '1' ? `<ol start="${+m[3]}"><li>` : `<${tag}><li>`; stack.push({ tag, ind }); }
+      else if (top.tag !== tag) { out += '</li></' + stack.pop().tag + `><${tag}${tag === 'ol' && m[3] !== '1' ? ` start="${+m[3]}"` : ''}><li>`; stack.push({ tag, ind }); }
+      else out += '</li><li>';
+      out += inline(m[4]);
+    }
+    close(-1); flushP();
+    return out;
   }).join('');
 }
 async function tbWeatherNow() {   // Wetter am aktuellen Standort (GPS), sonst am eingestellten Ort
