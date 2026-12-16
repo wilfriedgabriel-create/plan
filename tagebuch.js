@@ -321,12 +321,15 @@ async function tbTasksFromText(text, day) {
   }
   return { text, n, err };
 }
+// Kleine Tagesübersicht im linken Streifen: Termine (mit Notiz-Knopf) und fällige Aufgaben
 function tbDayPanel(day) {
-  const box = h('section', { class: 'jr-daypanel' }), today = dayKey(new Date());
-  const go = n => { tb.filter.day = dayKey(addDays(parseDay(day), n)); tb.shown = 40; tbRender(); };
+  const host = $('jrDayCard'), today = dayKey(new Date()), d0 = parseDay(day);
+  if (!state.account && !state.demo) { host.classList.add('hidden'); return; }
+  host.classList.remove('hidden');
+  const go = n => { tb.filter.day = dayKey(addDays(d0, n)); tb.shown = 40; tbRender(); };
   const evHost = h('div', { class: 'jr-dp-list' }, h('span', { class: 'muted small' }, 'Termine werden geladen …'));
   const tkHost = h('div', { class: 'jr-dp-list' });
-  const fTask = h('input', { placeholder: 'Neue Aufgabe für diesen Tag …', 'aria-label': 'Neue Aufgabe' });
+  const fTask = h('input', { placeholder: 'Neue Aufgabe …', 'aria-label': 'Neue Aufgabe für diesen Tag' });
   const addForm = h('form', { class: 'jr-dp-add', autocomplete: 'off', onsubmit: async e => {
     e.preventDefault(); const t = fTask.value.trim(); if (!t) return;
     fTask.disabled = true;
@@ -334,12 +337,16 @@ function tbDayPanel(day) {
     catch (err) { status('Aufgabe konnte nicht angelegt werden: ' + errText(err), 'error'); }
     finally { fTask.disabled = false; fTask.focus(); }
   } }, fTask, h('button', { class: 'primary add-btn', type: 'submit', title: 'Aufgabe anlegen', 'aria-label': 'Aufgabe anlegen' }, '+'));
+  const sum = h('span', { class: 'jr-dp-sum muted small' });
+  let nEv = 0, nTk = 0;
+  const setSum = () => { sum.textContent = [nEv ? nEv + (nEv === 1 ? ' Termin' : ' Termine') : '', nTk ? nTk + (nTk === 1 ? ' Aufgabe' : ' Aufgaben') : ''].filter(Boolean).join(' · '); };
   const renderTasks = () => {
-    const d0 = parseDay(day), ts = state.tasks.filter(t => { const d = taskDue(t); return d && (+d === +d0 || (day === today && d < d0)); })
+    const ts = state.tasks.filter(t => { const d = taskDue(t); return d && (+d === +d0 || (day === today && d < d0)); })
       .sort((a, b) => taskDue(a) - taskDue(b) || a.title.localeCompare(b.title, 'de'));
+    nTk = ts.length; setSum();
     tkHost.replaceChildren(...ts.map(t => {
       const cb = h('input', { type: 'checkbox', 'aria-label': t.title + ' erledigen' }), over = taskDue(t) < d0;
-      const row = h('label', { class: 'jr-dp-task' }, cb, h('span', {}, t.title), over ? h('span', { class: 'due overdue' }, fmtDate(taskDue(t), { day: '2-digit', month: '2-digit' })) : null);
+      const row = h('label', { class: 'jr-dp-task' + (over ? ' over' : ''), title: over ? 'Überfällig seit ' + fmtDate(taskDue(t), { day: '2-digit', month: '2-digit' }) : t.title }, cb, h('span', {}, t.title));
       cb.addEventListener('change', async () => { await completeTask(t, row, cb); setTimeout(renderTasks, 400); });
       return row;
     }));
@@ -347,29 +354,114 @@ function tbDayPanel(day) {
   };
   renderTasks();
   tbEventsOn(day).then(list => {
+    if (host._day !== day) return;
     const evs = list.filter(e => evDays(e).includes(day)).sort((a, b) => (b.isAllDay ? 1 : 0) - (a.isAllDay ? 1 : 0) || evStart(a) - evStart(b));
+    nEv = evs.length; setSum();
     evHost.replaceChildren(...evs.map(e => {
       const notes = tbLive().filter(m => m.event && m.event.id === e.id);
-      return h('div', { class: 'jr-dp-ev', style: eventColor(e) ? `--c:${eventColor(e)}` : null },
-        h('span', { class: 'jr-dp-time' }, tbTimeOf(e)),
-        h('span', { class: 'jr-dp-title' }, e.subject || '(Ohne Titel)', e.location && e.location.displayName ? h('span', { class: 'muted small' }, ' · ' + e.location.displayName) : null),
-        notes.map(m => h('button', { type: 'button', class: 'jr-dp-note', title: 'Öffnen', onclick: () => tbRead(m.id) }, '✎ ' + tbTitleOf(m))),
-        h('button', { type: 'button', class: 'ghost jr-dp-write', title: 'Notiz zu diesem Termin schreiben', onclick: () => tbEdit(null, { kind: 'notiz', date: day, event: e, title: e.subject || '' }) }, '+ Notiz'));
+      return h('div', { class: 'jr-dp-ev', style: eventColor(e) ? `--c:${eventColor(e)}` : null, title: [e.subject, tbTimeOf(e), e.location && e.location.displayName].filter(Boolean).join('\n') },
+        h('span', { class: 'jr-dp-time' }, e.isAllDay ? '–' : fmtTime(evStart(e))),
+        h('span', { class: 'jr-dp-title' }, e.subject || '(Ohne Titel)'),
+        notes.length ? h('button', { type: 'button', class: 'jr-dp-icon on', title: 'Notiz zum Termin öffnen', onclick: () => tbRead(notes[0].id) }, '✎') :
+          h('button', { type: 'button', class: 'jr-dp-icon', title: 'Notiz zu diesem Termin schreiben', onclick: () => tbEdit(null, { kind: 'notiz', date: day, event: e, title: e.subject || '' }) }, '+'));
     }));
     if (!evs.length) evHost.replaceChildren(h('span', { class: 'muted small' }, 'Keine Termine.'));
-  }, err => evHost.replaceChildren(h('span', { class: 'dlg-hint error' }, 'Termine nicht verfügbar: ' + errText(err))));
-  box.append(
-    h('div', { class: 'jr-dp-head' },
-      h('button', { class: 'icon-btn', title: 'Vortag', 'aria-label': 'Vortag', onclick: () => go(-1) }, '‹'),
-      h('h2', {}, day === today ? 'Heute, ' + fmtDate(parseDay(day), { day: 'numeric', month: 'long' }) : tbLongDate(day)),
-      h('button', { class: 'icon-btn', title: 'Folgetag', 'aria-label': 'Folgetag', onclick: () => go(1) }, '›'),
-      h('span', { class: 'spacer' }),
-      h('button', { class: 'ghost', title: 'Termin im Outlook-Kalender anlegen', onclick: () => openEventDialog({ date: parseDay(day) }) }, '+ Termin'),
-      h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag', date: day }) }, '+ Eintrag')),
-    h('div', { class: 'jr-dp-cols' },
-      h('div', {}, h('h4', {}, 'Termine'), evHost),
-      h('div', {}, h('h4', {}, 'Aufgaben'), tkHost, addForm)));
-  return box;
+  }, err => { if (host._day === day) evHost.replaceChildren(h('span', { class: 'small jr-dp-err' }, 'Termine nicht verfügbar: ' + errText(err))); });
+  host._day = day;
+  const det = h('details', { class: 'jr-dp' }, h('summary', {},
+      h('button', { type: 'button', class: 'icon-btn', title: 'Vortag', 'aria-label': 'Vortag', onclick: e => { e.preventDefault(); go(-1); } }, '‹'),
+      h('b', {}, (day === today ? 'Heute, ' : fmtDate(d0, { weekday: 'short' }) + ', ') + fmtDate(d0, { day: 'numeric', month: 'short' })),
+      h('button', { type: 'button', class: 'icon-btn', title: 'Folgetag', 'aria-label': 'Folgetag', onclick: e => { e.preventDefault(); go(1); } }, '›'),
+      sum),
+    h('div', { class: 'jr-dp-sec' }, h('h4', {}, 'Termine', h('button', { type: 'button', class: 'linkish', title: 'Termin im Outlook-Kalender anlegen', onclick: () => openEventDialog({ date: d0 }) }, '+ Termin')), evHost),
+    h('div', { class: 'jr-dp-sec' }, h('h4', {}, 'Aufgaben'), tkHost, addForm));
+  det.open = !window.matchMedia('(max-width:980px)').matches || !!tb.dpOpen;
+  det.addEventListener('toggle', () => { tb.dpOpen = det.open; });
+  host.replaceChildren(det);
+}
+
+/* ---------- Netz: Tags, die gemeinsam vorkommen; wahlweise mit den Objekten und ihren [[Verknüpfungen]] ---------- */
+function tbGraphData(items, withObjs) {
+  const nodes = new Map(), edges = new Map(), key = t => 't:' + tbNorm(t);
+  const node = (id, o) => nodes.get(id) || (nodes.set(id, { id, n: 0, ...o }), nodes.get(id));
+  const edge = (a, b, kind) => { if (a === b) return; const k = a < b ? a + '|' + b : b + '|' + a; const e = edges.get(k) || (edges.set(k, { a: a < b ? a : b, b: a < b ? b : a, w: 0, kind }), edges.get(k)); e.w++; };
+  for (const m of items) {
+    const ts = [...new Set((m.tags || []).map(tbNorm))];
+    ts.forEach(t => node('t:' + t, { type: 'tag', label: (m.tags.find(x => tbNorm(x) === t)) }).n++);
+    if (withObjs) {
+      node('o:' + m.id, { type: m.kind, label: tbTitleOf(m), m }).n++;
+      ts.forEach(t => edge('o:' + m.id, 't:' + t, 'obj'));
+    } else for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) edge(key(ts[i]), key(ts[j]), 'tag');
+  }
+  if (withObjs) for (const m of items) for (const ref of m.refs || []) { const t = tbFindByTitle(ref); if (t && nodes.has('o:' + t.id)) edge('o:' + m.id, 'o:' + t.id, 'link'); }
+  return { nodes: [...nodes.values()], edges: [...edges.values()] };
+}
+function tbLayout(nodes, edges, W, H) {
+  // einfache Kräfte-Simulation: Abstoßung zwischen allen Knoten, Federn entlang der Kanten, leichter Zug zur Mitte
+  const n = nodes.length, idx = new Map(nodes.map((v, i) => [v.id, i])), ga = Math.PI * (3 - Math.sqrt(5));
+  nodes.forEach((v, i) => { const r = 18 * Math.sqrt(i + 1); v.x = W / 2 + r * Math.cos(i * ga); v.y = H / 2 + r * Math.sin(i * ga); });
+  const E = edges.map(e => [idx.get(e.a), idx.get(e.b), e.w]), L = 64;
+  const steps = n > 200 ? 220 : 360;
+  for (let s = 0; s < steps; s++) {
+    const t = 1 - s / steps, fx = new Float64Array(n), fy = new Float64Array(n);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      let dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y, d2 = dx * dx + dy * dy || 0.01;
+      if (d2 > 160000) continue;
+      const f = L * L / d2; fx[i] += dx * f * 0.06; fy[i] += dy * f * 0.06; fx[j] -= dx * f * 0.06; fy[j] -= dy * f * 0.06;
+    }
+    for (const [a, b, w] of E) {
+      const dx = nodes[b].x - nodes[a].x, dy = nodes[b].y - nodes[a].y, d = Math.hypot(dx, dy) || 0.01, f = (d - L) / d * 0.04 * Math.min(3, 1 + Math.log(w));
+      fx[a] += dx * f; fy[a] += dy * f; fx[b] -= dx * f; fy[b] -= dy * f;
+    }
+    for (let i = 0; i < n; i++) {
+      fx[i] += (W / 2 - nodes[i].x) * 0.025; fy[i] += (H / 2 - nodes[i].y) * 0.04;
+      const m = Math.hypot(fx[i], fy[i]), cap = 18 * t + 0.5, k = m > cap ? cap / m : 1;
+      nodes[i].x += fx[i] * k; nodes[i].y += fy[i] * k;
+    }
+  }
+}
+function tbGraph(items) {
+  const NS = 'http://www.w3.org/2000/svg', withObjs = !!tb.netObjs;
+  const toggle = h('label', { class: 'jr-net-opt small' }, h('input', { type: 'checkbox', checked: withObjs, onchange: e => { tb.netObjs = e.target.checked; try { localStorage.setItem('mw-tb-netobj', tb.netObjs ? '1' : ''); } catch { } tbRender(); } }), ' Einträge und Notizen zeigen');
+  const capped = withObjs ? items.slice(0, 160) : items, { nodes, edges } = tbGraphData(capped, withObjs);
+  const head = h('div', { class: 'jr-net-head' }, toggle, h('span', { class: 'muted small' },
+    withObjs ? `${capped.length} Objekte${items.length > capped.length ? ' (die neuesten)' : ''} · ${nodes.filter(v => v.type === 'tag').length} Tags` : `${nodes.length} Tags · Linien: gemeinsam verwendet`));
+  if (!nodes.length) return h('div', { class: 'jr-net' }, head, h('div', { class: 'jr-empty' }, 'Noch keine Tags. Ein #wort im Text wird zum Tag.'));
+  const W = Math.max(360, Math.min(1000, 200 + 110 * Math.sqrt(nodes.length))), H = W * 0.62;
+  tbLayout(nodes, edges, W, H);
+  const maxN = Math.max(...nodes.filter(v => v.type === 'tag').map(v => v.n), 1), sel = tbNorm(tb.filter.tag);
+  const xs = nodes.map(v => v.x), ys = nodes.map(v => v.y), k = Math.max(1, (Math.max(...xs) - Math.min(...xs)) / 700), pad = 40 * k;   // große Netze: Schrift und Punkte mitwachsen lassen
+  nodes.forEach(v => { v.r = (v.type === 'tag' ? 5 + 13 * Math.sqrt(v.n / maxN) : 4.5) * k; });
+  const x0 = Math.min(...xs) - pad - 20 * k, y0 = Math.min(...ys) - pad, vw = Math.max(...xs) - x0 + pad + 40 * k, vh = Math.max(...ys) - y0 + pad;
+  const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', `${x0} ${y0} ${vw} ${vh}`); svg.setAttribute('class', 'jr-net-svg'); svg.style.maxWidth = Math.round(vw * 1.5) + 'px';
+  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Netz der Tags');
+  const el = (tag, a, parent) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); (parent || svg).append(e); return e; };
+  const gE = el('g', { class: 'jr-net-edges' }), gN = el('g', { class: 'jr-net-nodes' }), byId = new Map(nodes.map(v => [v.id, v])), nb = new Map(nodes.map(v => [v.id, new Set([v.id])]));
+  const maxW = Math.max(...edges.map(e => e.w), 1);
+  for (const e of edges) {
+    const a = byId.get(e.a), b = byId.get(e.b); nb.get(e.a).add(e.b); nb.get(e.b).add(e.a);
+    e.el = el('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'jr-net-e ' + e.kind, 'stroke-width': (e.kind === 'tag' ? 0.8 + 3.2 * e.w / maxW : e.kind === 'link' ? 1.6 : 0.9) * k }, gE);
+    if (e.kind === 'tag') el('title', {}, e.el).textContent = `#${a.label} und #${b.label}: ${e.w}×`;
+  }
+  const light = id => {
+    svg.classList.toggle('focus', !!id);
+    const s = id ? nb.get(id) : null;
+    nodes.forEach(v => v.g.classList.toggle('hi', !!s && s.has(v.id)));
+    edges.forEach(e => e.el.classList.toggle('hi', !!id && (e.a === id || e.b === id)));
+  };
+  for (const v of [...nodes].sort((a, b) => (a.type === 'tag') - (b.type === 'tag'))) {
+    const g = v.g = el('g', { class: 'jr-net-n ' + v.type + (v.type === 'tag' && tbNorm(v.label) === sel ? ' sel' : ''), transform: `translate(${v.x.toFixed(1)},${v.y.toFixed(1)})`, tabindex: '0' }, gN);
+    el('circle', { r: v.r }, g);
+    if (v.type === 'tag') { const t = el('text', { y: v.r + 12 * k, 'text-anchor': 'middle', 'font-size': (11.5 * k).toFixed(1) }, g); t.textContent = '#' + v.label; }
+    el('title', {}, g).textContent = v.type === 'tag' ? `#${v.label} – ${v.n}× · Klicken: filtern` : `${TB_KIND[v.m.kind]}: ${v.label} (${tbShortDate(v.m.date)})`;
+    const act = () => v.type === 'tag' ? tbFilterTag(v.label) : tbRead(v.m.id);
+    g.addEventListener('click', act); g.addEventListener('keydown', e => { if (e.key === 'Enter') act(); });
+    g.addEventListener('mouseenter', () => light(v.id)); g.addEventListener('mouseleave', () => light(null));
+    g.addEventListener('focus', () => light(v.id)); g.addEventListener('blur', () => light(null));
+  }
+  if (sel && byId.has('t:' + sel)) light('t:' + sel);
+  const legend = withObjs ? h('div', { class: 'jr-net-legend small muted' }, h('span', { class: 'dot tag' }), 'Tag ', h('span', { class: 'dot eintrag' }), 'Eintrag ', h('span', { class: 'dot notiz' }), 'Notiz ', h('span', { class: 'ln' }), '[[Verknüpfung]]') : null;
+  return h('div', { class: 'jr-net' }, head, h('div', { class: 'jr-net-box' }, svg), legend);
 }
 
 /* ---------- Volltextsuche: lädt die Objekte einmal (danach aus dem Zwischenspeicher) und durchsucht Titel, Text, Tags ---------- */
@@ -457,11 +549,13 @@ function tbRender() {
   if (f.q.trim()) chips.push(h('span', { class: 'jr-chip plain' }, `„${f.q.trim()}“`,
     tb.ftState && tb.ftState.done < tb.ftState.total ? h('span', { class: 'muted small' }, ` · Volltext ${tb.ftState.done} von ${tb.ftState.total} …`) : null));
   const out = [];
-  if ((state.account || state.demo) && (f.day || (!chips.length && !f.kind))) out.push(tbDayPanel(f.day || today));
+  tbDayPanel(f.day || today);
   if (chips.length) out.push(h('div', { class: 'jr-filters' }, chips, h('span', { class: 'muted small' }, all.length === 1 ? '1 Objekt' : all.length + ' Objekte')));
   if (!all.length) {
     out.push(h('div', { class: 'jr-empty' }, !tb.loaded ? 'Das Tagebuch wird geladen …'
       : chips.length || f.kind ? (tb.ftState && tb.ftState.done < tb.ftState.total ? 'Volltext wird durchsucht …' : 'Nichts gefunden.') : h('span', {}, 'Noch keine Einträge. ', h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag' }) }, 'Ersten Eintrag schreiben'))));
+  } else if (tb.layout === 'netz') {
+    out.push(tbGraph(all));
   } else if (tb.layout === 'raster') {
     out.push(h('div', { class: 'jr-grid' }, items.map(m => tbCard(m, true))));
   } else {
@@ -479,7 +573,7 @@ function tbRender() {
       group.cards.append(tbCard(m, false));
     }
   }
-  if (all.length > items.length) out.push(h('div', { class: 'jr-moreload' }, h('button', { class: 'ghost', onclick: () => { tb.shown += 40; tbRender(); } }, `Weitere ${Math.min(40, all.length - items.length)} zeigen`)));
+  if (tb.layout !== 'netz' && all.length > items.length) out.push(h('div', { class: 'jr-moreload' }, h('button', { class: 'ghost', onclick: () => { tb.shown += 40; tbRender(); } }, `Weitere ${Math.min(40, all.length - items.length)} zeigen`)));
   list.replaceChildren(...out);
   tbFillImages(list);
   tbRenderCal(); tbRenderTags();
@@ -882,7 +976,7 @@ function tbDemo() {
 
 /* ---------- Bedienelemente verbinden (aus bind() in app.js) ---------- */
 function tbBind() {
-  try { tb.layout = localStorage.getItem('mw-tb-layout') === 'raster' ? 'raster' : 'liste'; } catch { }
+  try { const l = localStorage.getItem('mw-tb-layout'); tb.layout = l === 'raster' || l === 'netz' ? l : 'liste'; tb.netObjs = localStorage.getItem('mw-tb-netobj') === '1'; } catch { }
   $('journalBtn').onclick = () => { tb.filter.kind = ''; tbOpenJournal(); };
   $('tbOpenBtn').onclick = () => { tb.filter.kind = 'notiz'; tbOpenJournal(); };
   $('jrBack').onclick = tbCloseJournal;
