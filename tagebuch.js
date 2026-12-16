@@ -14,7 +14,7 @@ const TB_DRAFT = 'mw-tb-draft';
 const tb = {
   open: false, jrPushed: false, dlgPushed: false,
   index: { v: 1, items: {} }, etag: null, loaded: false, loadingP: null,
-  filter: { kind: '', tag: '', q: '', day: '' }, layout: 'liste', month: null, shown: 40,
+  filter: { kind: '', tag: '', q: '', day: '', period: '' }, layout: 'liste', month: null, shown: 40,
   urls: new Map(), objs: new Map(), ed: null, demo: null, rec: null,
   ft: new Map(), ftQ: '', ftHits: new Map(), ftState: null   // Volltext: Texte, Treffer mit Ausschnitt, Fortschritt
 };
@@ -315,7 +315,7 @@ async function tbWeatherNow() {   // Wetter am aktuellen Standort (GPS), sonst a
   } catch { return null; }
 }
 const tbWx = w => w ? `${w.icon} ${w.temp}°` : '';
-const tbWxTitle = w => w ? `${w.text}, ${w.temp}° in ${w.place}` : '';
+const tbWxTitle = w => w ? `${w.text}${w.temp != null ? ', ' + w.temp + '°' : ''}${w.place ? ' in ' + w.place : ''}` : '';
 
 /* ---------- Ansicht öffnen und schließen (Zurück-Taste des Handys schließt Dialog bzw. Tagebuch) ---------- */
 function tbOpenJournal() {
@@ -441,6 +441,57 @@ function tbDayPanel(day) {
   host.replaceChildren(det);
 }
 
+/* ---------- Jahre und Monate: Archiv im linken Streifen, Jahresansicht mit Monatskacheln, „An diesem Tag“ ---------- */
+const TB_MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const tbPeriodName = p => p.length === 4 ? 'Jahr ' + p : TB_MONTHS[+p.slice(5, 7) - 1] + ' ' + p.slice(0, 4);
+function tbSetPeriod(p) {
+  const f = tb.filter; f.period = f.period === p ? '' : p; f.day = ''; tb.shown = 40;
+  if (f.period.length === 7) tb.month = new Date(+f.period.slice(0, 4), +f.period.slice(5, 7) - 1, 1);
+  if (!tb.open) tbOpenJournal(); else tbRender();
+  const l = $('jrList'); if (l) l.scrollTop = 0;
+}
+function tbRenderArchive() {
+  const host = $('jrArchive'); if (!host) return;
+  const f = tb.filter, live = tbLive().filter(m => !f.kind || m.kind === f.kind), years = new Map();
+  for (const m of live) { const y = m.date.slice(0, 4), mo = +m.date.slice(5, 7) - 1; if (!years.has(y)) years.set(y, new Array(12).fill(0)); years.get(y)[mo]++; }
+  if (!years.size) { host.classList.add('hidden'); return; }
+  host.classList.remove('hidden');
+  const open = f.period ? f.period.slice(0, 4) : tb.archYear || '';
+  const rows = [...years.keys()].sort().reverse().map(y => {
+    const ms = years.get(y), max = Math.max(...ms, 1), total = ms.reduce((a, b) => a + b, 0);
+    return h('div', { class: 'jr-ar-year' + (y === open ? ' open' : '') },
+      h('div', { class: 'jr-ar-head' },
+        h('button', { type: 'button', class: 'jr-ar-tog', 'aria-label': 'Monate zeigen', onclick: () => { tb.archYear = tb.archYear === y ? '' : y; tbRenderArchive(); } }, y === open ? '▾' : '▸'),
+        h('button', { type: 'button', class: 'jr-ar-y' + (f.period === y ? ' sel' : ''), title: 'Jahresansicht ' + y, onclick: () => { tb.archYear = y; tbSetPeriod(y); } }, y),
+        h('span', { class: 'jr-ar-bars', 'aria-hidden': 'true' }, ms.map(n => h('i', { style: `height:${n ? 3 + Math.round(13 * n / max) : 1}px` }))),
+        h('span', { class: 'muted small' }, String(total))),
+      y === open ? h('div', { class: 'jr-ar-months' }, ms.map((n, i) => {
+        const p = `${y}-${String(i + 1).padStart(2, '0')}`;
+        return h('button', { type: 'button', class: 'jr-ar-m' + (f.period === p ? ' sel' : '') + (n ? '' : ' empty'), disabled: !n, title: `${TB_MONTHS[i]} ${y}: ${n}`, onclick: () => tbSetPeriod(p) }, TB_MONTHS[i].slice(0, 3), n ? h('small', {}, String(n)) : null);
+      })) : null);
+  });
+  // An diesem Tag in früheren Jahren
+  const t = new Date(), md = dayKey(t).slice(5), ty = String(t.getFullYear());
+  const same = tbLive().filter(m => m.date.slice(5) === md && m.date.slice(0, 4) !== ty).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+  host.replaceChildren(h('details', { class: 'jr-ar', open: !window.matchMedia('(max-width:980px)').matches || !!f.period },
+    h('summary', {}, h('h2', {}, 'Archiv'), h('span', { class: 'muted small' }, live.length + ' insgesamt')),
+    h('div', { class: 'jr-ar-list' }, rows),
+    same.length ? h('div', { class: 'jr-otd' }, h('h4', {}, 'An diesem Tag'), same.map(m => h('button', { type: 'button', class: 'jr-ref', onclick: () => tbRead(m.id) },
+      h('b', { class: 'jr-otd-y' }, m.date.slice(0, 4)), m.thumbs && m.thumbs[0] ? h('img', { 'data-img': m.thumbs[0] + '-k.jpg', alt: '' }) : null, h('span', { class: 'jr-ref-title' }, tbTitleOf(m) || 'Bild')))) : null));
+  tbFillImages(host);
+}
+function tbYearView(y, items) {
+  const by = Array.from({ length: 12 }, () => []);
+  for (const m of items) by[+m.date.slice(5, 7) - 1].push(m);
+  return h('div', { class: 'jr-year' }, h('h2', { class: 'jr-month' }, 'Jahr ' + y + ' · ' + items.length + (items.length === 1 ? ' Eintrag' : ' Einträge')),
+    h('div', { class: 'jr-year-grid' }, by.map((ms, i) => {
+      const p = `${y}-${String(i + 1).padStart(2, '0')}`, pics = ms.filter(m => m.thumbs && m.thumbs.length).slice(-4);
+      return h('button', { type: 'button', class: 'jr-ym' + (ms.length ? '' : ' empty'), disabled: !ms.length, onclick: () => tbSetPeriod(p) },
+        h('div', { class: 'jr-ym-pics n' + pics.length }, pics.map(m => h('img', { 'data-img': m.thumbs[0] + '-k.jpg', alt: '' }))),
+        h('div', { class: 'jr-ym-cap' }, h('b', {}, TB_MONTHS[i]), h('span', { class: 'muted small' }, ms.length ? String(ms.length) : '–')));
+    })));
+}
+
 /* ---------- Ausgabe nach OneNote (Abschnitt „Tagebuch“ im Notizbuch „Persönlich“) ---------- */
 async function tbImgBlob(name) {
   let b = state.demo ? null : await tbDb.get(tbKey('img:' + name));
@@ -450,7 +501,7 @@ async function tbImgBlob(name) {
 const tbPlainRich = t => tbRich(t).replace(/<button[^>]*>([\s\S]*?)<\/button>/g, '$1').replace(/<span class="jr-cb[^"]*"[^>]*>(.)<\/span>/g, '$1');
 function tbObjHtml(o, imgs) {
   const when = tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '');
-  const meta = [TB_KIND[o.kind], when, o.weather ? `${o.weather.icon} ${o.weather.temp}° ${o.weather.place}` : '', o.event ? '📅 ' + o.event.subject : ''].filter(Boolean).map(esc).join(' · ');
+  const meta = [TB_KIND[o.kind], when, o.weather ? tbWx(o.weather) + (o.weather.place ? ' ' + o.weather.place : '') : '', o.event ? '📅 ' + o.event.subject : ''].filter(Boolean).map(esc).join(' · ');
   return `<p style="color:#777;font-size:9pt">${meta}</p>${tbPlainRich(o.text)}`
     + imgs.map(i => `<p><img src="name:${i.name}" width="${i.w}" alt="" /></p>`).join('')
     + (o.tags.length ? `<p style="color:#4a6b8a">${o.tags.map(t => '#' + esc(t)).join(' ')}</p>` : '');
@@ -645,7 +696,7 @@ function tbSnippet(m) {
 /* ---------- Zeitleiste ---------- */
 function tbItems() {
   const f = tb.filter, q = f.q.trim().toLowerCase(), tag = f.tag.toLowerCase();
-  return tbLive().filter(m => (!f.kind || m.kind === f.kind) && (!f.day || m.date === f.day)
+  return tbLive().filter(m => (!f.kind || m.kind === f.kind) && (!f.day || m.date === f.day) && (!f.period || m.date.startsWith(f.period))
     && (!tag || (m.tags || []).some(t => t.toLowerCase() === tag))
     && (!q || [m.title, m.excerpt, ...(m.tags || [])].join(' ').toLowerCase().includes(q) || (tb.ftQ === q && tb.ftHits.has(m.id))))
     .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
@@ -687,6 +738,7 @@ function tbRender() {
   $('jrKind').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.kind === f.kind)));
   $('jrLayout').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.layout === tb.layout)));
   const chips = [];
+  if (f.period) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.period = ''; tbRender(); } }, tbPeriodName(f.period) + ' ×'));
   if (f.day) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.day = ''; tbRender(); } }, tbLongDate(f.day) + ' ×'));
   if (f.tag) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.tag = ''; tbRender(); } }, '#' + f.tag + ' ×'));
   if (f.q.trim()) chips.push(h('span', { class: 'jr-chip plain' }, `„${f.q.trim()}“`,
@@ -698,6 +750,8 @@ function tbRender() {
   if (!all.length) {
     out.push(h('div', { class: 'jr-empty' }, !tb.loaded ? 'Das Tagebuch wird geladen …'
       : chips.length || f.kind ? (tb.ftState && tb.ftState.done < tb.ftState.total ? 'Volltext wird durchsucht …' : 'Nichts gefunden.') : h('span', {}, 'Noch keine Einträge. ', h('button', { class: 'primary', onclick: () => tbEdit(null, { kind: 'eintrag' }) }, 'Ersten Eintrag schreiben'))));
+  } else if (f.period.length === 4 && !f.day && tb.layout !== 'netz') {
+    out.push(tbYearView(f.period, all));
   } else if (tb.layout === 'netz') {
     out.push(tbGraph(all));
   } else if (tb.layout === 'raster') {
@@ -720,7 +774,7 @@ function tbRender() {
   if (tb.layout !== 'netz' && all.length > items.length) out.push(h('div', { class: 'jr-moreload' }, h('button', { class: 'ghost', onclick: () => { tb.shown += 40; tbRender(); } }, `Weitere ${Math.min(40, all.length - items.length)} zeigen`)));
   list.replaceChildren(...out);
   tbFillImages(list);
-  tbRenderCal(); tbRenderTags();
+  tbRenderCal(); tbRenderTags(); tbRenderArchive();
 }
 function tbRenderCal() {
   const host = $('jrCal'), base = tb.month || startOfDay(new Date());
@@ -732,7 +786,7 @@ function tbRenderCal() {
     cells.push(h('button', {
       class: 'jr-cal-d' + (d.getMonth() !== mo ? ' other' : '') + (has.has(k) ? ' has' : '') + (k === today ? ' today' : '') + (k === tb.filter.day ? ' sel' : ''),
       title: has.has(k) ? 'Einträge an diesem Tag zeigen' : '',
-      onclick: () => { tb.filter.day = tb.filter.day === k ? '' : k; tb.shown = 40; tbRender(); }
+      onclick: () => { tb.filter.day = tb.filter.day === k ? '' : k; tb.filter.period = ''; tb.shown = 40; tbRender(); }
     }, String(d.getDate())));
   }
   host.replaceChildren(
@@ -791,7 +845,7 @@ async function tbRead(id) {
     d.replaceChildren(h('div', { class: 'jr-read' },
       h('div', { class: 'jr-read-head' },
         h('div', { class: 'jr-meta' }, h('span', { class: 'jr-kind' }, TB_KIND[o.kind]), h('span', {}, tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '')),
-          o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + ' · ' + o.weather.place) : null,
+          o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + (o.weather.place ? ' · ' + o.weather.place : '')) : null,
           o.event ? h('span', { class: 'jr-evtag' }, '📅 ' + o.event.subject + (o.event.when ? ' · ' + o.event.when : '')) : null),
         h('span', { class: 'spacer' }),
         o.onenote ? h('button', { class: 'ghost', title: 'Die ausgegebene Seite in OneNote öffnen', onclick: async () => { await resolveLink(o.onenote); openOneNote(o.onenote); } }, 'In OneNote') : null,
@@ -956,7 +1010,7 @@ function tbEdit(o, opts = {}) {
 
   /* Wetter (nur bei neuen Einträgen von heute, Ort aus der Wetteranzeige) */
   const wxBox = h('span', { class: 'jr-wx' });
-  const renderWx = () => wxBox.replaceChildren(...(ed.weather ? [h('span', { title: tbWxTitle(ed.weather) }, tbWx(ed.weather) + ' ' + ed.weather.place), h('button', { type: 'button', class: 'jr-tag-x', title: 'Wetter nicht speichern', onclick: () => { ed.weather = null; renderWx(); tbDirty(); } }, '×')] : []));
+  const renderWx = () => wxBox.replaceChildren(...(ed.weather ? [h('span', { title: tbWxTitle(ed.weather) }, tbWx(ed.weather) + (ed.weather.place ? ' ' + ed.weather.place : '')), h('button', { type: 'button', class: 'jr-tag-x', title: 'Wetter nicht speichern', onclick: () => { ed.weather = null; renderWx(); tbDirty(); } }, '×')] : []));
   if (!o && date === today) tbWeatherNow().then(w => { if (w && tb.ed === ed) { ed.weather = w; renderWx(); } });
 
   /* Diktieren */
