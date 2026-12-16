@@ -441,6 +441,28 @@ function tbDayPanel(day) {
   host.replaceChildren(det);
 }
 
+/* ---------- Bilder im Lesefenster: eines groß, mehrere nebeneinander zum Wischen ---------- */
+function tbPhotoStrip(images) {
+  const pics = images.map(i => h('img', { 'data-img': i.id + '.jpg', width: i.w, height: i.h, alt: '', onclick: e => e.currentTarget.classList.toggle('zoom') }));
+  if (images.length < 2) return h('div', { class: 'jr-photos' }, pics);
+  const track = h('div', { class: 'jr-strip-track' }, pics);
+  const count = h('span', { class: 'jr-strip-n' }, '1 / ' + images.length);
+  const go = dir => { const w = track.clientWidth * 0.8; track.scrollBy({ left: dir * w, behavior: 'smooth' }); };
+  const prev = h('button', { type: 'button', class: 'jr-strip-btn prev', 'aria-label': 'Vorheriges Bild', onclick: () => go(-1) }, '‹');
+  const next = h('button', { type: 'button', class: 'jr-strip-btn next', 'aria-label': 'Nächstes Bild', onclick: () => go(1) }, '›');
+  const upd = () => {
+    const c = track.scrollLeft + track.clientWidth / 2; let n = 0;
+    pics.forEach((p, k) => { if (p.offsetLeft <= c) n = k; });
+    count.textContent = (n + 1) + ' / ' + images.length;
+    prev.disabled = track.scrollLeft < 4; next.disabled = track.scrollLeft + track.clientWidth > track.scrollWidth - 4;
+  };
+  track.addEventListener('scroll', () => requestAnimationFrame(upd), { passive: true });
+  track.addEventListener('keydown', e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); go(e.key === 'ArrowRight' ? 1 : -1); } });
+  track.tabIndex = 0;
+  setTimeout(upd, 0);
+  return h('div', { class: 'jr-photos jr-strip' }, track, prev, next, count);
+}
+
 /* ---------- Jahre und Monate: Archiv im linken Streifen, Jahresansicht mit Monatskacheln, „An diesem Tag“ ---------- */
 const TB_MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 const tbPeriodName = p => p.length === 4 ? 'Jahr ' + p : TB_MONTHS[+p.slice(5, 7) - 1] + ' ' + p.slice(0, 4);
@@ -864,7 +886,7 @@ async function tbRead(id) {
   try {
     const o = await tbGetObj(id);
     const body = h('div', { class: 'jr-text' }); body.innerHTML = tbRich(o.text);
-    const photos = h('div', { class: 'jr-photos' }, o.images.map(i => h('img', { 'data-img': i.id + '.jpg', width: i.w, height: i.h, alt: '', onclick: e => e.currentTarget.classList.toggle('zoom') })));
+    const photos = tbPhotoStrip(o.images);
     d.replaceChildren(h('div', { class: 'jr-read' },
       h('div', { class: 'jr-read-head' },
         h('div', { class: 'jr-meta' }, h('span', { class: 'jr-kind' }, TB_KIND[o.kind]), h('span', {}, tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '')),
