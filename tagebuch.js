@@ -547,6 +547,20 @@ function tbCanOneNote() {
   if (!navigator.onLine) { status('Für die Ausgabe nach OneNote wird eine Internetverbindung gebraucht.', 'error'); return false; }
   return true;
 }
+/* ---------- Notiz an das Mindmap Schreibstudio: Datei im Eingang (OneDrive-App-Ordner /schreibstudio/),
+   das Schreibstudio zeigt sie in einer Leiste und hängt sie nach Bestätigung an den markierten Zweig ---------- */
+async function tbToStudio(o, btn) {
+  const item = { v: 1, from: 'journal', id: o.id, title: o.title || tbTitleOf(o) || 'Notiz', text: o.text || '', date: o.date, time: o.time || '', tags: o.tags || [], sent: new Date().toISOString() };
+  if (state.demo) { status(`Demo: „${item.title}“ würde jetzt an das Schreibstudio gehen.`); return; }
+  if (!tbOnline()) return status('Ohne Netz geht das nicht – bitte später noch einmal.', 'error');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await tbFetch(`/me/drive/special/approot:/schreibstudio/${o.id}-${Date.now().toString(36)}.json:/content`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item) });
+    if (!r.ok) throw await tbFail(r);
+    status(`„${item.title}“ liegt im Eingang des Schreibstudios – dort den Zweig markieren und „Anhängen“ wählen.`);
+  } catch (e) { status('Konnte nicht an das Schreibstudio gehen: ' + errText(e), 'error'); }
+  finally { if (btn) btn.disabled = false; }
+}
 async function tbExportObj(o) {
   if (!tbCanOneNote()) return;
   if (o.onenote && !confirm('Neu nach OneNote ausgeben?\nDie bisherige OneNote-Seite wird dabei gelöscht und durch eine neue ersetzt.')) return;
@@ -897,6 +911,7 @@ async function tbRead(id) {
         h('span', { class: 'spacer' }),
         o.onenote ? h('button', { class: 'ghost', title: 'Die ausgegebene Seite in OneNote öffnen', onclick: async () => { await resolveLink(o.onenote); openOneNote(o.onenote); } }, 'In OneNote') : null,
         h('button', { class: 'ghost', title: o.onenote ? 'Neu nach OneNote ausgeben (ersetzt die bisherige Seite)' : 'Als Seite in OneNote ausgeben (Persönlich › Tagebuch)', onclick: () => tbExportObj(o) }, o.onenote ? '↻' : '→ OneNote'),
+        o.kind === 'notiz' ? h('button', { class: 'ghost', title: 'An den markierten Zweig im Mindmap Schreibstudio schicken (dort bestätigen)', onclick: e => tbToStudio(o, e.currentTarget) }, '→ Schreibstudio') : null,
         h('button', { class: 'ghost', onclick: () => tbEdit(o) }, 'Bearbeiten'),
         h('button', { class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')),
       o.title ? h('h2', { class: 'jr-read-title' }, o.title) : null,
