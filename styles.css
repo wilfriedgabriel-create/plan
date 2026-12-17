@@ -649,3 +649,42 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 @media (max-width:640px){.jr-year-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}
 
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* Seiten: Personen, Orte, Projekte (seiten.js) */
+.jr-pg .segmented{margin:2px 0 8px}
+.jr-pg .segmented button{font-size:12px;padding:4px 8px;flex:1}
+.jr-pg .segmented small{color:var(--ink-3)}
+.jr-pg-list{display:flex;flex-direction:column;gap:1px;max-height:280px;overflow:auto}
+.jr-pg-list .jr-ref{font-size:13px;padding:5px 6px}
+.jr-ref.faded .jr-ref-title{color:var(--ink-3)}
+.jr-pg-n{font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums;font-weight:400;text-transform:none;letter-spacing:0}
+.jr-pg-foot{margin-top:6px}
+.jr-pg-sug{border-top:1px solid var(--line-soft);margin-top:8px;padding-top:8px}
+.jr-pg-sug h4{margin:0 0 4px;font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--ink-3);font-weight:600}
+.jr-pg-sug .jr-ref{font-size:12.5px;padding:4px 6px}
+.jr-kind.person{color:#3f8f8a}.jr-kind.ort{color:#5f8a48}.jr-kind.projekt{color:#8764b8}
+.jr-link.k-person::before{content:'👤\00a0';font-size:.8em}
+.jr-link.k-ort::before{content:'📍\00a0';font-size:.8em}
+.jr-link.k-projekt::before{content:'📁\00a0';font-size:.8em}
+.jr-pagehead{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:13.5px;margin:0 0 10px}
+.jr-pagehead dt{color:var(--ink-3)}
+.jr-pagehead dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.jr-pstatus{padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent-strong);font-size:12px}
+.jr-pstatus.ruhend{background:var(--line-soft);color:var(--ink-2)}
+.jr-pstatus.fertig{background:color-mix(in srgb,#6f9a58 18%,transparent);color:#4d7a3a}
+.jr-span{font-size:12.5px;color:var(--ink-2);margin:6px 0 0}
+.jr-year-h{font-size:11px;font-weight:600;color:var(--ink-3);margin:8px 0 2px;font-variant-numeric:tabular-nums}
+.jr-refs .jr-ref img,.jr-share .jr-ref img{width:26px;height:26px;object-fit:cover;border-radius:5px;flex:none;align-self:center}
+.jr-placechip{border:0;background:none;padding:0;color:var(--accent-strong);font:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.jr-props{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.jr-props label{display:grid;gap:3px;font-size:12px;color:var(--ink-2)}
+.jr-props .wide{grid-column:1/-1}
+.jr-ortpick{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.jr-ortpick input{flex:1;min-width:160px}
+.jr-choose-row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 14px}
+.jr-share-pics{display:flex;gap:6px;overflow-x:auto;margin:6px 0}
+.jr-share-pics img{height:110px;border-radius:8px;flex:none}
+.jr-share .dlg-actions{justify-content:flex-start;margin:6px 0 4px}
+.jr-share-q{width:100%;margin:2px 0 6px}
+@media (max-width:980px){.jr-pages{flex-basis:100%;padding:8px 10px!important}}
+@media (prefers-color-scheme:dark){.jr-kind.person{color:#7fc4bf}.jr-kind.ort{color:#9cc487}.jr-kind.projekt{color:#b9a0e0}.jr-pstatus.fertig{color:#9cc487}}
