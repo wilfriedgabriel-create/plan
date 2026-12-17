@@ -358,6 +358,21 @@ function tbShowDlg() {
   const d = $('jrDlg');
   if (!d.open) { if (QUICK) d.show(); else { d.showModal(); history.pushState({ tb: 'dlg' }, ''); tb.dlgPushed = true; } }
   d.scrollTop = 0;
+  tbDlgSize(d);
+}
+function tbDlgSize(d) {   // Größe des Fensters am PC: an der Ecke ziehbar, wird gemerkt; Bildhöhe folgt der Fensterhöhe
+  if (!d.dataset.sized) {
+    d.dataset.sized = '1';
+    try { const s = JSON.parse(localStorage.getItem('mw-tb-dlg') || 'null'); if (s && !MOBILE && !QUICK) { d.style.width = s.w + 'px'; d.style.height = s.h + 'px'; } } catch { }
+    let t = 0, first = true;
+    new ResizeObserver(() => {
+      d.classList.toggle('sized', !!d.style.height); d.style.setProperty('--dlg-h', d.clientHeight + 'px');
+      if (first) { first = false; return; }
+      clearTimeout(t); t = setTimeout(() => { if (d.open && d.style.width && !MOBILE && !QUICK) try { localStorage.setItem('mw-tb-dlg', JSON.stringify({ w: d.offsetWidth, h: d.offsetHeight })); } catch { } }, 400);
+    }).observe(d);
+  }
+  d.classList.toggle('sized', !!d.style.height);
+  d.style.setProperty('--dlg-h', d.clientHeight + 'px');
 }
 function tbCloseDlg() {   // true = geschlossen
   const ed = tb.ed;
