@@ -375,11 +375,22 @@ async function tbSharePhotos(data) {
   if (!tb.loaded) await tbLoad(true);
   const infos = await Promise.all(data.files.map(async f => ({ f, ex: await tbExif(f) })));
   const dated = infos.find(x => x.ex && x.ex.date), gpsI = infos.find(x => x.ex && x.ex.gps);
-  const day = dated ? dated.ex.date.day : '', time = dated ? dated.ex.date.time : '', geo = gpsI ? gpsI.ex.gps : null;
+  const day = dated ? dated.ex.date.day : '', time = dated ? dated.ex.date.time : '';
+  let geo = gpsI ? gpsI.ex.gps : null;
   const ort = tbPlaceFor(geo);
   const placeEl = h('span', {}, geo ? (ort ? '📍 ' + ort.title : '📍 …') : '');
   let place = ort ? ort.title : '';
   if (geo && !ort) tbPlaceNameOnce(geo.lat, geo.lon).then(n => { place = n || ''; placeEl.textContent = n ? '📍 ' + n : '📍 ' + geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3); });
+  // Ohne Ort im Bild (Android entfernt ihn beim Teilen meist): gleich hier wählen lassen
+  const pickHost = h('div', {});
+  const showPick = () => pickHost.replaceChildren(
+    h('p', { class: 'muted small' }, 'Im Bild ist kein Ort gespeichert – Android entfernt ihn beim Teilen meist. Wo wurde es aufgenommen?'),
+    tbPlacePicker((lat, lon, name) => {
+      geo = { lat: +(+lat).toFixed(4), lon: +(+lon).toFixed(4) }; place = name || '';
+      placeEl.textContent = '📍 ' + (place || geo.lat + ', ' + geo.lon);
+      pickHost.replaceChildren(h('button', { type: 'button', class: 'linkish small', onclick: showPick }, 'Ort ändern'));
+    }, () => pickHost.replaceChildren(h('button', { type: 'button', class: 'linkish small', onclick: showPick }, '📍 Ort wählen'))));
+  if (!geo) showPick();
   const urls = data.files.map(f => URL.createObjectURL(f));
   d.addEventListener('close', () => setTimeout(() => urls.forEach(u => URL.revokeObjectURL(u)), 60000), { once: true });
   const n = data.files.length, what = n === 1 ? 'Das Bild' : `Die ${n} Bilder`;
@@ -418,8 +429,8 @@ async function tbSharePhotos(data) {
     h('div', { class: 'jr-read-head' }, h('h2', { class: 'jr-read-title' }, n === 1 ? 'Geteiltes Bild' : `${n} geteilte Bilder`), h('span', { class: 'spacer' }),
       h('button', { class: 'icon-btn', 'aria-label': 'Schließen', onclick: tbLeaveDlg }, '×')),
     h('div', { class: 'jr-share-pics' }, urls.map(u => h('img', { src: u, alt: '' }))),
-    h('p', { class: 'jr-meta' }, day ? h('span', {}, 'Aufgenommen ' + tbLongDate(day) + (time ? ', ' + time + ' Uhr' : '')) : h('span', {}, 'Ohne Aufnahmedatum'), placeEl,
-      !geo ? h('span', { class: 'muted' }, 'ohne Ortsangabe – Android gibt den Ort beim Teilen oft nicht weiter; im Eintrag lässt er sich mit „📍 Ort“ wählen') : null),
+    h('p', { class: 'jr-meta' }, day ? h('span', {}, 'Aufgenommen ' + tbLongDate(day) + (time ? ', ' + time + ' Uhr' : '')) : h('span', {}, 'Ohne Aufnahmedatum'), placeEl),
+    pickHost,
     h('div', { class: 'dlg-actions' }, newBtn),
     h('section', { class: 'jr-refs' }, h('h4', {}, what + ' zu einem Eintrag hinzufügen'),
       h('input', { type: 'search', class: 'jr-share-q', placeholder: 'Eintrag suchen …', 'aria-label': 'Eintrag suchen', oninput: e => paintList(e.target.value) }),

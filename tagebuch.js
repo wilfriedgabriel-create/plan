@@ -1273,7 +1273,8 @@ function tbEdit(o, opts = {}) {
   };
   // Ort eines Bildes: GPS aus EXIF (Ortsseite im Umkreis, sonst Ortsname); ohne GPS bei frischen Fotos der aktuelle Standort.
   // Bei neuen Einträgen ersetzt er den automatisch ermittelten Standort, bei vorhandenen nur, wenn noch kein Ort gesetzt ist.
-  const photoPlace = async (files, cam) => {
+  const photoPlace = (files, cam) => photoPlace1(files, cam).catch(() => { if (tb.ed === ed && !ed.wxKeep) openPlace(); });
+  const photoPlace1 = async (files, cam) => {
     if (ed.wxKeep || (ed.weather && o && ed.weather.place)) return;   // Ort schon aus einem Bild (auch beim Teilen) oder vorhandener Eintrag mit Ort
     let geo = null, when = null;
     for (const f of files) { const ex = await tbExif(f); if (ex && ex.gps && !geo) geo = ex.gps; if (ex && ex.date && !when) when = ex.date; if (geo && when) break; }
@@ -1287,6 +1288,7 @@ function tbEdit(o, opts = {}) {
       if (!fresh) { if (tb.ed === ed) { say('Im Bild ist kein Ort gespeichert (Android entfernt ihn oft) – bitte den Ort wählen.'); openPlace(); } return; }
       wx = await tbWeatherNow();
       if (wx) { const ort = tbPlaceFor({ lat: wx.lat, lon: wx.lon }); if (ort) wx.place = ort.title; }
+      if (!wx || wx.lat == null) { if (tb.ed === ed) { say('Der Standort ist nicht verfügbar – bitte den Ort wählen.'); openPlace(); } return; }
     }
     if (!wx || tb.ed !== ed) return;
     ed.weather = { ...wx, src: 'bild' }; ed.wxKeep = true; renderWx(); tbDirty();
