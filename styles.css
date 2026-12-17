@@ -455,6 +455,10 @@ img.missing{visibility:hidden}
 .jr-dlg .jr-form{gap:10px}
 .jr-when{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .jr-when input{font-size:14px}
+.jr-placepick{display:grid;gap:6px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.jr-placepick .jr-ortpick{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.jr-placepick input{flex:1 1 160px;min-width:0}
+.jr-wx .linkish{margin-left:4px}
 .jr-wx{display:inline-flex;gap:4px;align-items:center;font-size:13px;color:var(--ink-2)}
 .jr-title-in{font-size:18px!important;font-weight:600;padding:10px 12px}
 .jr-text-in{font-size:15.5px;line-height:1.6;min-height:180px;padding:12px}

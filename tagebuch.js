@@ -1283,8 +1283,8 @@ function tbEdit(o, opts = {}) {
       const w = when ? await tbWeatherAt(when.day, when.time, geo.lat, geo.lon) : null;
       wx = { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon };
     } else {
-      const fresh = cam || (when && Math.abs(Date.now() - parseDay(when.day) - (+when.time.slice(0, 2) * 60 + +when.time.slice(3, 5)) * 6e4) < 3 * 36e5);
-      if (!fresh) { if (!ed.weather) say('Im Bild ist kein Ort gespeichert.'); return; }
+      const fresh = cam || (when && Math.abs(Date.now() - parseDay(when.day) - (+when.time.slice(0, 2) * 60 + +when.time.slice(3, 5)) * 6e4) < 6 * 36e5);
+      if (!fresh) { if (tb.ed === ed) { say('Im Bild ist kein Ort gespeichert (Android entfernt ihn oft) – bitte den Ort wählen.'); openPlace(); } return; }
       wx = await tbWeatherNow();
       if (wx) { const ort = tbPlaceFor({ lat: wx.lat, lon: wx.lon }); if (ort) wx.place = ort.title; }
     }
@@ -1309,7 +1309,16 @@ function tbEdit(o, opts = {}) {
 
   /* Wetter (nur bei neuen Einträgen von heute, Ort aus der Wetteranzeige) */
   const wxBox = h('span', { class: 'jr-wx' });
-  const renderWx = () => wxBox.replaceChildren(...(ed.weather ? [h('span', { title: tbWxTitle(ed.weather) }, tbWx(ed.weather) + (ed.weather.place ? ' ' + ed.weather.place : '')), h('button', { type: 'button', class: 'jr-tag-x', title: 'Wetter nicht speichern', onclick: () => { ed.weather = null; renderWx(); tbDirty(); } }, '×')] : []));
+  const placeHost = h('div', {});
+  const openPlace = () => placeHost.replaceChildren(tbPlacePicker(async (lat, lon, name) => {
+    placeHost.replaceChildren(h('span', { class: 'muted small' }, 'Wetter wird geholt …'));
+    const f = ed.read(), d = f.date || dayKey(new Date()), w = await tbWeatherAt(d, f.time || '12:00', lat, lon);
+    if (tb.ed !== ed) return;
+    ed.weather = { ...(w || { icon: '📍', text: '', temp: null }), place: name, lat: +(+lat).toFixed(4), lon: +(+lon).toFixed(4), src: 'hand' };
+    ed.wxKeep = true; placeHost.replaceChildren(); renderWx(); tbDirty();
+  }, () => placeHost.replaceChildren()));
+  const renderWx = () => wxBox.replaceChildren(...(ed.weather ? [h('span', { title: tbWxTitle(ed.weather) }, tbWx(ed.weather) + (ed.weather.place ? ' ' + ed.weather.place : '')), h('button', { type: 'button', class: 'jr-tag-x', title: 'Wetter nicht speichern', onclick: () => { ed.weather = null; renderWx(); tbDirty(); } }, '×')] : []),
+    h('button', { type: 'button', class: 'linkish small', title: 'Ort von Hand wählen', onclick: openPlace }, ed.weather && ed.weather.place ? 'ändern' : '📍 Ort'));
   if (!o && !page && !opts.weather && date === today) tbWeatherNow().then(w => { if (w && tb.ed === ed && !ed.weather) { ed.weather = w; renderWx(); } });   // ein Ort aus einem Bild hat Vorrang
 
   /* Diktieren */
@@ -1320,6 +1329,7 @@ function tbEdit(o, opts = {}) {
   const form = h('form', { class: 'jr-form', autocomplete: 'off', onsubmit: e => { e.preventDefault(); tbSave(say); } },
     h('div', { class: 'dlg-head' }, h('h2', {}, o ? 'Bearbeiten' : 'Neu'), kindSeg),
     h('div', { class: 'jr-when' + (page ? ' hidden' : '') }, fDate, fTime, fEvent, wxBox),
+    page ? null : placeHost,
     fTitle, page ? tbPropsEditor(ed, fTitle) : null, fText, sug,
     h('div', { class: 'jr-tools' },
       MOBILE ? h('button', { type: 'button', class: 'ghost', onclick: () => fCam.click() }, '📷 Foto') : null,

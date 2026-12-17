@@ -259,6 +259,40 @@ function tbPropsEditor(ed, fTitle) {
     field('Umkreis in km', 'radius', { type: 'number', min: '0.1', step: '0.1', placeholder: '2' }));
 }
 
+/* ---------- Ort eines Eintrags von Hand wählen (wenn das Bild keinen Ort mitbringt) ----------
+   pick(lat, lon, name) wird mit dem gewählten Ort aufgerufen; Vorschläge: hier, Ortsseiten, zuletzt benutzte Orte, Suche. */
+function tbPlacePicker(pick, close) {
+  const box = h('div', { class: 'jr-placepick' }), hits = h('div', { class: 'jr-ortpick' });
+  const chip = (label, lat, lon, name) => h('button', { type: 'button', class: 'jr-chip', onclick: () => pick(+lat, +lon, name) }, label);
+  const seen = new Set(), recent = [];
+  for (const m of tbLive().filter(m => m.weather && m.weather.place && m.weather.lat != null).sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')))) {
+    const k = tbNorm(m.weather.place); if (seen.has(k)) continue; seen.add(k); recent.push(m.weather); if (recent.length >= 8) break;
+  }
+  const orte = tbPages('ort').filter(p => tbOrtGeo(p));
+  const q = h('input', { placeholder: 'Ort suchen …', 'aria-label': 'Ort suchen' });
+  const search = async () => {
+    const s = q.value.trim(); if (!s) return;
+    hits.replaceChildren(h('span', { class: 'muted small' }, 'Wird gesucht …'));
+    try {
+      const j = await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(s)}&count=6&language=de`)).json(), rs = j.results || [];
+      hits.replaceChildren(...(rs.length ? rs.map(g => chip([g.name, g.admin1, g.country_code].filter(Boolean).join(', '), g.latitude, g.longitude, g.name)) : [h('span', { class: 'muted small' }, 'Nichts gefunden.')]));
+    } catch { hits.replaceChildren(h('span', { class: 'small error' }, 'Die Ortssuche ist gerade nicht erreichbar.')); }
+  };
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+  const here = h('button', { type: 'button', class: 'jr-chip', onclick: async () => {
+    here.textContent = '📍 …';
+    try { const c = await geoPosition(0); pick(c.latitude, c.longitude, (await placeName(c.latitude, c.longitude)) || 'Standort'); }
+    catch { here.textContent = '📍 Standort nicht verfügbar'; }
+  } }, '📍 Hier');
+  box.append(
+    h('div', { class: 'jr-ortpick' }, h('b', { class: 'small' }, 'Ort wählen'), h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'jr-tag-x', 'aria-label': 'Schließen', onclick: close }, '×')),
+    h('div', { class: 'jr-ortpick' }, here, ...orte.map(p => { const g = tbOrtGeo(p); return chip('🏠 ' + p.title, g.lat, g.lon, p.title); }),
+      ...recent.filter(w => !orte.some(p => tbNorm(p.title) === tbNorm(w.place))).map(w => chip(w.place, w.lat, w.lon, w.place))),
+    h('div', { class: 'jr-ortpick' }, q, h('button', { type: 'button', class: 'ghost', onclick: search }, 'Suchen')), hits);
+  setTimeout(() => { if (!MOBILE) q.focus(); }, 0);
+  return box;
+}
+
 /* ---------- Bilder aus der Galerie teilen (Android) ----------
    sw.js nimmt die geteilten Dateien entgegen (POST an index.html?teilen=1), legt sie im Zwischenspeicher
    „wj-geteilt“ ab und öffnet index.html?geteilt=1. Hier: Aufnahmedatum und GPS aus den EXIF-Daten lesen,
@@ -385,7 +419,7 @@ async function tbSharePhotos(data) {
       h('button', { class: 'icon-btn', 'aria-label': 'Schließen', onclick: tbLeaveDlg }, '×')),
     h('div', { class: 'jr-share-pics' }, urls.map(u => h('img', { src: u, alt: '' }))),
     h('p', { class: 'jr-meta' }, day ? h('span', {}, 'Aufgenommen ' + tbLongDate(day) + (time ? ', ' + time + ' Uhr' : '')) : h('span', {}, 'Ohne Aufnahmedatum'), placeEl,
-      !geo ? h('span', { class: 'muted' }, 'ohne Ortsangabe') : null),
+      !geo ? h('span', { class: 'muted' }, 'ohne Ortsangabe – Android gibt den Ort beim Teilen oft nicht weiter; im Eintrag lässt er sich mit „📍 Ort“ wählen') : null),
     h('div', { class: 'dlg-actions' }, newBtn),
     h('section', { class: 'jr-refs' }, h('h4', {}, what + ' zu einem Eintrag hinzufügen'),
       h('input', { type: 'search', class: 'jr-share-q', placeholder: 'Eintrag suchen …', 'aria-label': 'Eintrag suchen', oninput: e => paintList(e.target.value) }),
