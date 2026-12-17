@@ -345,7 +345,7 @@ async function tbSharePhotos(data) {
   const ort = tbPlaceFor(geo);
   const placeEl = h('span', {}, geo ? (ort ? '📍 ' + ort.title : '📍 …') : '');
   let place = ort ? ort.title : '';
-  if (geo && !ort) placeName(geo.lat, geo.lon).then(n => { place = n || ''; placeEl.textContent = n ? '📍 ' + n : '📍 ' + geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3); });
+  if (geo && !ort) tbPlaceNameOnce(geo.lat, geo.lon).then(n => { place = n || ''; placeEl.textContent = n ? '📍 ' + n : '📍 ' + geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3); });
   const urls = data.files.map(f => URL.createObjectURL(f));
   d.addEventListener('close', () => setTimeout(() => urls.forEach(u => URL.revokeObjectURL(u)), 60000), { once: true });
   const n = data.files.length, what = n === 1 ? 'Das Bild' : `Die ${n} Bilder`;
@@ -353,6 +353,7 @@ async function tbSharePhotos(data) {
     btn.disabled = true;
     let wx = null;
     if (geo) {
+      if (!place) place = (await tbPlaceNameOnce(geo.lat, geo.lon)) || geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3);   // Ortsname abwarten, falls noch unterwegs
       const w = day ? await tbWeatherAt(day, time, geo.lat, geo.lon) : null;
       wx = { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon };
     }

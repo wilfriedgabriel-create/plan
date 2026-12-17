@@ -1258,10 +1258,11 @@ function tbEdit(o, opts = {}) {
       h('button', { type: 'button', class: 'jr-x', title: 'Bild entfernen', 'aria-label': 'Bild entfernen', onclick: () => { ed.imgs = ed.imgs.filter(x => x !== i); if (!i.fresh) ed.removed.push(i.id); renderStrip(); tbDirty(); } }, '×'))));
     tbFillImages(strip);
   };
-  const addFiles = async files => {
+  const addFiles = async (files, cam) => {
     if (!files.length) return;
     say(files.length === 1 ? 'Bild wird vorbereitet …' : `${files.length} Bilder werden vorbereitet …`);
     const errs = [];
+    if (!page) photoPlace(files, cam);   // Ort (und Wetter zur Aufnahmezeit) aus dem Bild, parallel zum Verkleinern
     for (const f of files) {
       try {
         const big = await tbResize(f, 2000, 0.85), small = await tbResize(f, 480, 0.8);
@@ -1270,9 +1271,30 @@ function tbEdit(o, opts = {}) {
     }
     renderStrip(); tbDirty(); say(errs.join(' '), errs.length ? 'error' : '');
   };
-  const takeInput = input => { const fs = [...input.files]; input.value = ''; addFiles(fs); };
+  // Ort eines Bildes: GPS aus EXIF (Ortsseite im Umkreis, sonst Ortsname); ohne GPS bei frischen Fotos der aktuelle Standort.
+  // Bei neuen Einträgen ersetzt er den automatisch ermittelten Standort, bei vorhandenen nur, wenn noch kein Ort gesetzt ist.
+  const photoPlace = async (files, cam) => {
+    if (ed.wxKeep || (ed.weather && o && ed.weather.place)) return;   // Ort schon aus einem Bild (auch beim Teilen) oder vorhandener Eintrag mit Ort
+    let geo = null, when = null;
+    for (const f of files) { const ex = await tbExif(f); if (ex && ex.gps && !geo) geo = ex.gps; if (ex && ex.date && !when) when = ex.date; if (geo && when) break; }
+    let wx = null;
+    if (geo) {
+      const ort = tbPlaceFor(geo), place = ort ? ort.title : (await placeName(geo.lat, geo.lon)) || geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3);
+      const w = when ? await tbWeatherAt(when.day, when.time, geo.lat, geo.lon) : null;
+      wx = { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon };
+    } else {
+      const fresh = cam || (when && Math.abs(Date.now() - parseDay(when.day) - (+when.time.slice(0, 2) * 60 + +when.time.slice(3, 5)) * 6e4) < 3 * 36e5);
+      if (!fresh) { if (!ed.weather) say('Im Bild ist kein Ort gespeichert.'); return; }
+      wx = await tbWeatherNow();
+      if (wx) { const ort = tbPlaceFor({ lat: wx.lat, lon: wx.lon }); if (ort) wx.place = ort.title; }
+    }
+    if (!wx || tb.ed !== ed) return;
+    ed.weather = { ...wx, src: 'bild' }; ed.wxKeep = true; renderWx(); tbDirty();
+    say('Ort aus dem Bild übernommen: ' + (wx.place || '–'));
+  };
+  const takeInput = (input, cam) => { const fs = [...input.files]; input.value = ''; addFiles(fs, cam); };
   const fFiles = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: e => takeInput(e.target) });
-  const fCam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden', onchange: e => takeInput(e.target) });
+  const fCam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden', onchange: e => takeInput(e.target, true) });
 
   /* Tags */
   const tagBox = h('div', { class: 'jr-tagedit' });
@@ -1288,7 +1310,7 @@ function tbEdit(o, opts = {}) {
   /* Wetter (nur bei neuen Einträgen von heute, Ort aus der Wetteranzeige) */
   const wxBox = h('span', { class: 'jr-wx' });
   const renderWx = () => wxBox.replaceChildren(...(ed.weather ? [h('span', { title: tbWxTitle(ed.weather) }, tbWx(ed.weather) + (ed.weather.place ? ' ' + ed.weather.place : '')), h('button', { type: 'button', class: 'jr-tag-x', title: 'Wetter nicht speichern', onclick: () => { ed.weather = null; renderWx(); tbDirty(); } }, '×')] : []));
-  if (!o && !page && !opts.weather && date === today) tbWeatherNow().then(w => { if (w && tb.ed === ed) { ed.weather = w; renderWx(); } });
+  if (!o && !page && !opts.weather && date === today) tbWeatherNow().then(w => { if (w && tb.ed === ed && !ed.weather) { ed.weather = w; renderWx(); } });   // ein Ort aus einem Bild hat Vorrang
 
   /* Diktieren */
   let mic = null;
