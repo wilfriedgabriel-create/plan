@@ -1,7 +1,7 @@
 /* Wilfrieds Journal – Service Worker: hält die Oberfläche für den Start ohne Netz bereit.
    Immer zuerst aus dem Netz (damit Änderungen sofort ankommen), nur ohne Verbindung aus dem Zwischenspeicher.
    Daten (Graph, OneDrive, Wetter) laufen nicht hierüber. */
-const CACHE = 'wj-oberflaeche-3', SHARE = 'wj-geteilt';
+const CACHE = 'wj-oberflaeche-4', SHARE = 'wj-geteilt';
 const SHELL = ['./', 'index.html', 'app.js', 'tagebuch.js', 'seiten.js', 'styles.css', 'config.js', 'manifest.webmanifest', 'icon-64.png', 'icon-128.png', 'icon-192.png', 'icon-512.png',
   'https://alcdn.msauth.net/browser/2.35.0/js/msal-browser.min.js'];
 

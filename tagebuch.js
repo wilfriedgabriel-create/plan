@@ -304,7 +304,13 @@ function tbRich(text) {
     .replace(tbLinkRe, (_, t) => { const f = tbFindByTitle(tbUnesc(t)); return `<button type="button" class="jr-link${f ? (tbIsPage(f) ? ' k-' + f.kind : '') : ' missing'}" data-link="${t}" title="${f ? 'Öffnen' : 'Gibt es noch nicht – anlegen'}">${t}</button>`; });
   // Absätze; Zeilen mit „- “ oder „1. “ werden zu Listen, eingerückte Zeilen zu Unterpunkten
   const item = /^(\s*)(?:([-•*])|(\d{1,3})[.)])\s+(.*)$/;
-  return String(text || '').replace(/\u200b/g, '').split(/\n{2,}/).map(block => {
+  return String(text || '').replace(/\u200b/g, '').replace(/\r\n?/g, '\n')
+    // Aus Capacities/Letterly \u00fcbernommene Listen, deren Punkte im Flie\u00dftext stehen (\u201e\u2026:\u2022 A \u2022 B \u25e6 C\u201c): jeder Punkt auf eine eigene Zeile
+    .replace(/(\S)[ \t\u00a0]*\u2022[ \t\u00a0]*/g, '$1\n- ').replace(/(\S)[ \t\u00a0]*[\u25e6\u25aa\u2023][ \t\u00a0]*/g, '$1\n    - ')
+    .replace(/^[ \t]*\u25e6[ \t]*/gm, '    - ')
+    // Leerzeilen zwischen einger\u00fcckten Unterpunkten trennen die Liste nicht
+    .replace(/\n{2,}(?=[ \t]+(?:[-\u2022*]|\d{1,3}[.)])[ \t])/g, '\n')
+    .split(/\n{2,}/).map(block => {
     let out = '', para = [], stack = [];   // stack: {tag, ind}
     const flushP = () => { if (para.length) { out += '<p>' + para.map(inline).join('<br>') + '</p>'; para = []; } };
     const close = ind => { while (stack.length && stack[stack.length - 1].ind > ind) out += '</li></' + stack.pop().tag + '>'; };
@@ -1067,7 +1073,7 @@ async function tbRead(id) {
     const photos = tbPhotoStrip(o.images);
     d.replaceChildren(h('div', { class: 'jr-read' },
       h('div', { class: 'jr-read-head' },
-        h('div', { class: 'jr-meta' }, h('span', { class: 'jr-kind ' + o.kind }, TB_KIND[o.kind]), tbIsPage(o) ? null : h('span', {}, tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '')),
+        h('div', { class: 'jr-meta' }, tbIsPage(o) ? h('span', { class: 'jr-kind ' + o.kind }, TB_KIND[o.kind]) : tbKindSwitch(o), tbIsPage(o) ? null : h('span', {}, tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '')),
           o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + (o.weather.place ? ' · ' + o.weather.place : '')) : null,
           o.event ? h('span', { class: 'jr-evtag' }, '📅 ' + o.event.subject + (o.event.when ? ' · ' + o.event.when : '')) : null, tbPlaceChip(o)),
         h('span', { class: 'spacer' }),
@@ -1084,6 +1090,33 @@ async function tbRead(id) {
     tbFillImages(d);
   } catch (e) {
     d.replaceChildren(h('div', { class: 'jr-read' }, h('p', { class: 'dlg-hint error' }, 'Konnte nicht geladen werden: ' + errText(e)), h('div', { class: 'dlg-actions' }, h('span', { class: 'spacer' }), h('button', { class: 'ghost', onclick: tbLeaveDlg }, 'Schließen'))));
+  }
+}
+
+// Umschalter in der Leseansicht: Eintrag in Notiz verwandeln und umgekehrt (sofort gespeichert; Text, Bilder und Datum bleiben)
+function tbKindSwitch(o) {
+  const box = h('span', { class: 'jr-kswitch', role: 'group', 'aria-label': 'Art' });
+  for (const k of ['eintrag', 'notiz']) box.append(h('button', {
+    type: 'button', 'aria-pressed': String(o.kind === k),
+    title: o.kind === k ? 'Ist ein' + (k === 'notiz' ? 'e ' : ' ') + TB_KIND[k] : 'In ' + (k === 'notiz' ? 'eine Notiz' : 'einen Eintrag') + ' umwandeln',
+    onclick: () => { if (o.kind !== k) tbSwitchKind(o, k, box); }
+  }, TB_KIND[k]));
+  return box;
+}
+async function tbSwitchKind(o, kind, box) {
+  if (!tbOnline()) return status('Ohne Netz geht das Umwandeln nur über „Bearbeiten“.', 'error');
+  box.querySelectorAll('button').forEach(b => b.disabled = true);
+  const obj = { ...o, kind, updated: new Date().toISOString() };
+  try {
+    await tbStore.saveObj(obj);
+    tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj);
+    await tbPushIndex([tbMeta(obj)]);
+    tbRefreshViews();
+    status(kind === 'notiz' ? 'In eine Notiz umgewandelt.' : 'In einen Eintrag umgewandelt.');
+    tbRead(obj.id);
+  } catch (e) {
+    box.querySelectorAll('button').forEach(b => b.disabled = false);
+    status('Umwandeln fehlgeschlagen: ' + errText(e), 'error');
   }
 }
 
