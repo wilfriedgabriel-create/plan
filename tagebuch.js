@@ -278,14 +278,16 @@ const tbNorm = t => String(t || '').trim().toLowerCase();
 const tbRefsOf = text => [...new Set([...String(text || '').matchAll(tbLinkRe)].map(m => tbNorm(m[1])))];
 function tbFindByTitle(t) {
   t = tbNorm(t); if (!t) return null;
-  const live = tbLive(), ex = live.filter(m => tbNorm(m.title) === t);
+  const live = tbAll(), ex = live.filter(m => tbNorm(m.title) === t);
   if (ex.length) return ex.sort((a, b) => (tbIsPage(b) ? 1 : 0) - (tbIsPage(a) ? 1 : 0) || b.date.localeCompare(a.date))[0];
   return live.find(m => tbIsPage(m) && tbAliases(m).some(x => tbNorm(x) === t)) || null;   // weiterer Name einer Person usw.
 }
 const tbTitleOf = m => m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind];
 const tbExcerpt = t => String(t || '').replace(tbLinkRe, '$1').replace(/\[ \]\s/g, '☐ ').replace(/\[>\]\s/g, '☑ ').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
-const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, ...(o.props ? { props: o.props } : {}), updated: o.updated });
-const tbLive = () => Object.values(tb.index.items).filter(m => !m.deleted);
+const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, ...(o.props ? { props: o.props } : {}), ...(o.hidden ? { hidden: true } : {}), updated: o.updated });
+// Verborgene Einträge und Notizen (hidden) erscheinen nur, wenn „Verborgene zeigen“ an ist; im Netz nie. Links finden sie trotzdem (tbAll).
+const tbAll = () => Object.values(tb.index.items).filter(m => !m.deleted);
+const tbLive = () => tb.showHidden ? tbAll() : tbAll().filter(m => !m.hidden);
 function tbShortDate(k) { const d = parseDay(k); return fmtDate(d, d.getFullYear() === new Date().getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }); }
 const tbLongDate = k => fmtDate(parseDay(k), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const tbUnesc = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
@@ -691,7 +693,7 @@ function tbGraph(items) {
   const info = h('span', { class: 'muted small' }, withObjs ? `${capped.length} Objekte${items.length > capped.length ? ' (die neuesten)' : ''} · ${nodes.filter(v => v.type === 'tag').length} Tags` : `${nodes.length} Tags · Linien: gemeinsam verwendet`);
   if (!nodes.length) return h('div', { class: 'jr-net' }, h('div', { class: 'jr-net-head' }, toggle, info), h('div', { class: 'jr-empty' }, 'Noch keine Tags. Ein #wort im Text wird zum Tag.'));
 
-  const color = tbClusters(tbLive()), pos = tb.netPos || (tb.netPos = new Map());
+  const color = tbClusters(tbLive().filter(m => !m.hidden)), pos = tb.netPos || (tb.netPos = new Map());
   const view = tb.netView || (tb.netView = { x: 0, y: 0, k: 1, fit: true });
   const maxN = Math.max(...nodes.filter(v => v.type === 'tag').map(v => v.n), 1), L = withObjs ? 44 : 78;
   const byId = new Map(nodes.map(v => [v.id, v])), nb = new Map(nodes.map(v => [v.id, new Set([v.id])]));
@@ -915,7 +917,7 @@ function tbFilterTag(t) {
 }
 function tbCard(m, cover) {
   const imgs = m.thumbs || [];
-  const art = (...c) => h('article', { class: 'jr-card ' + m.kind + (cover && imgs[0] ? ' has-img' : ''), tabindex: '0', onclick: () => tbRead(m.id), onkeydown: e => { if (e.key === 'Enter') tbRead(m.id); } }, ...c);
+  const art = (...c) => h('article', { class: 'jr-card ' + m.kind + (m.hidden ? ' is-hidden' : '') + (cover && imgs[0] ? ' has-img' : ''), tabindex: '0', onclick: () => tbRead(m.id), onkeydown: e => { if (e.key === 'Enter') tbRead(m.id); } }, ...c);
   // Raster: Einträge als breite Karte (Bild links, Text rechts), Notizen quadratisch
   if (cover) return art(imgs[0] ? h('img', { class: 'jr-cover', 'data-img': imgs[0] + '-k.jpg', alt: '' }) : null, h('div', { class: 'jr-card-txt' }, ...tbCardText(m, true)));
   return art(...tbCardText(m, false));
@@ -926,6 +928,7 @@ function tbCardText(m, cover) {
   return [
     h('div', { class: 'jr-meta' },
       h('span', { class: 'jr-kind' }, TB_KIND[m.kind] || m.kind),
+      m.hidden ? h('span', { class: 'jr-hidtag', title: 'Verborgen' }, '🙈 verborgen') : null,
       cover ? h('span', {}, tbShortDate(m.date)) : null,
       m.time ? h('span', {}, m.time) : null,
       m.pending ? h('span', { class: 'jr-pending', title: 'Noch nicht in OneDrive – wird übertragen, sobald wieder Verbindung besteht' }, '⏳') : null,
@@ -943,6 +946,7 @@ function tbRender() {
   list.className = 'jr-list ' + tb.layout;
   $('jrKind').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.kind === f.kind)));
   $('jrLayout').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.layout === tb.layout)));
+  tbHiddenSync();
   const chips = [];
   if (f.period) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.period = ''; tbRender(); } }, tbPeriodName(f.period) + ' ×'));
   if (f.day) chips.push(h('button', { class: 'jr-chip', onclick: () => { f.day = ''; tbRender(); } }, tbLongDate(f.day) + ' ×'));
@@ -959,7 +963,7 @@ function tbRender() {
   } else if (f.period.length === 4 && !f.day && tb.layout !== 'netz') {
     out.push(tbYearView(f.period, all));
   } else if (tb.layout === 'netz') {
-    out.push(tbGraph(all));
+    out.push(tbGraph(all.filter(m => !m.hidden)));
   } else if (tb.layout === 'raster') {
     // je Monat ein schmaler Streifen und darunter das Raster dieses Monats
     let month = '', grid = null;
@@ -1080,6 +1084,7 @@ async function tbRead(id) {
         o.onenote ? h('button', { class: 'ghost', title: 'Die ausgegebene Seite in OneNote öffnen', onclick: async () => { await resolveLink(o.onenote); openOneNote(o.onenote); } }, 'In OneNote') : null,
         h('button', { class: 'ghost', title: o.onenote ? 'Neu nach OneNote ausgeben (ersetzt die bisherige Seite)' : 'Als Seite in OneNote ausgeben (Persönlich › Tagebuch)', onclick: () => tbExportObj(o) }, o.onenote ? '↻' : '→ OneNote'),
         o.kind === 'notiz' ? h('button', { class: 'ghost', title: 'An den markierten Zweig im Mindmap Schreibstudio schicken (dort bestätigen)', onclick: e => tbToStudio(o, e.currentTarget) }, '→ Schreibstudio') : null,
+        tbIsPage(o) ? null : tbHideBtn(o),
         h('button', { class: 'ghost', onclick: () => tbEdit(o) }, 'Bearbeiten'),
         h('button', { class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')),
       o.title ? h('h2', { class: 'jr-read-title' }, (tbIsPage(o) ? TB_PAGES[o.kind].icon + ' ' : '') + o.title) : null,
@@ -1099,25 +1104,42 @@ function tbKindSwitch(o) {
   for (const k of ['eintrag', 'notiz']) box.append(h('button', {
     type: 'button', 'aria-pressed': String(o.kind === k),
     title: o.kind === k ? 'Ist ein' + (k === 'notiz' ? 'e ' : ' ') + TB_KIND[k] : 'In ' + (k === 'notiz' ? 'eine Notiz' : 'einen Eintrag') + ' umwandeln',
-    onclick: () => { if (o.kind !== k) tbSwitchKind(o, k, box); }
+    onclick: () => { if (o.kind !== k) tbPatchObj(o, { kind: k }, box, k === 'notiz' ? 'In eine Notiz umgewandelt.' : 'In einen Eintrag umgewandelt.'); }
   }, TB_KIND[k]));
   return box;
 }
-async function tbSwitchKind(o, kind, box) {
-  if (!tbOnline()) return status('Ohne Netz geht das Umwandeln nur über „Bearbeiten“.', 'error');
-  box.querySelectorAll('button').forEach(b => b.disabled = true);
-  const obj = { ...o, kind, updated: new Date().toISOString() };
+// Kleine Änderung ohne Editor (Art, verborgen) sofort speichern und die Leseansicht neu zeigen
+async function tbPatchObj(o, patch, box, msg) {
+  if (!tbOnline()) return status('Ohne Netz geht das nicht – bitte später noch einmal.', 'error');
+  const btns = box.tagName === 'BUTTON' ? [box] : [...box.querySelectorAll('button')];
+  btns.forEach(b => b.disabled = true);
+  const obj = { ...o, ...patch, updated: new Date().toISOString() };
+  if (!obj.hidden) delete obj.hidden;
   try {
     await tbStore.saveObj(obj);
     tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj);
     await tbPushIndex([tbMeta(obj)]);
     tbRefreshViews();
-    status(kind === 'notiz' ? 'In eine Notiz umgewandelt.' : 'In einen Eintrag umgewandelt.');
+    status(msg);
     tbRead(obj.id);
   } catch (e) {
-    box.querySelectorAll('button').forEach(b => b.disabled = false);
-    status('Umwandeln fehlgeschlagen: ' + errText(e), 'error');
+    btns.forEach(b => b.disabled = false);
+    status('Speichern fehlgeschlagen: ' + errText(e), 'error');
   }
+}
+function tbHideBtn(o) {
+  return h('button', {
+    class: 'ghost', title: o.hidden ? 'Wieder in Listen, Kalender und Netz zeigen' : 'Aus Listen, Kalender und Netz ausblenden (bleibt gespeichert; über „Verborgene“ oben wieder sichtbar)',
+    onclick: e => tbPatchObj(o, { hidden: !o.hidden }, e.currentTarget, o.hidden ? 'Wird wieder angezeigt.' : 'Verborgen – erscheint nur noch, wenn „Verborgene“ oben eingeschaltet ist.')
+  }, o.hidden ? '👁 Zeigen' : '🙈 Verbergen');
+}
+function tbHiddenSync() {   // Schalter oben: nur sichtbar, wenn es Verborgene gibt
+  const b = $('jrHidden'); if (!b) return;
+  const n = tbAll().filter(m => m.hidden).length;
+  b.classList.toggle('hidden', !n && !tb.showHidden);
+  b.setAttribute('aria-pressed', String(!!tb.showHidden));
+  b.textContent = (tb.showHidden ? '👁 Verborgene ' : '🙈 Verborgene ') + n;
+  b.title = tb.showHidden ? 'Verborgene werden gezeigt – klicken zum Ausblenden' : n + (n === 1 ? ' verborgenes Objekt' : ' verborgene Objekte') + ' – klicken, um sie zu zeigen';
 }
 
 // Unter dem Text: wer auf dieses Objekt verweist ([[Titel]]) und was die meisten Tags teilt
@@ -1254,7 +1276,7 @@ function tbEdit(o, opts = {}) {
   };
   const renderSug = () => {
     const c = linkCtx(); if (!c) { sug.classList.add('hidden'); return; }
-    const q = tbNorm(c.q), hits = tbLive().filter(m => m.title && (!o || m.id !== o.id) && tbNorm(m.title).includes(q)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+    const q = tbNorm(c.q), hits = tbAll().filter(m => m.title && (!o || m.id !== o.id) && tbNorm(m.title).includes(q)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
     const items = hits.map(m => h('button', { type: 'button', class: 'jr-sug', onmousedown: e => { e.preventDefault(); pickLink(m.title); } },
       h('span', { class: 'jr-kind ' + m.kind }, TB_KIND[m.kind]), h('span', { class: 'jr-ref-title' }, m.title), h('span', { class: 'muted small' }, tbShortDate(m.date))));
     if (q && !hits.some(m => tbNorm(m.title) === q)) items.push(h('button', { type: 'button', class: 'jr-sug new', onmousedown: e => { e.preventDefault(); pickLink(c.q.trim()); } }, `Neu verknüpfen: „${c.q.trim()}“`));
@@ -1557,7 +1579,8 @@ function tbBind() {
   $('jrNewNote').onclick = () => tbEdit(null, { kind: 'notiz', date: tb.filter.day || undefined });
   $('tbWriteBtn').onclick = () => tbEdit(null, { kind: 'notiz', date: dayKey(state.anchor) });
   $('jrSearch').addEventListener('input', e => tbSearch(e.target.value));
-  $('jrKind').querySelectorAll('button').forEach(b => { b.onclick = () => { tb.filter.kind = b.dataset.kind; tb.shown = 40; tbRender(); }; });
+  $('jrHidden').onclick = () => { tb.showHidden = !tb.showHidden; tb.shown = 40; tbRender(); };
+  $('jrKind').querySelectorAll('button').forEach(b => { b.onclick =() => { tb.filter.kind = b.dataset.kind; tb.shown = 40; tbRender(); }; });
   $('jrLayout').querySelectorAll('button').forEach(b => { b.onclick = () => { tb.layout = b.dataset.layout; try { localStorage.setItem('mw-tb-layout', tb.layout); } catch { } tbRender(); }; });
   const dlg = $('jrDlg');
   dlg.addEventListener('cancel', e => { e.preventDefault(); tbLeaveDlg(); });
