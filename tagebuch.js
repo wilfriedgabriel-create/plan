@@ -351,7 +351,7 @@ function tbOpenJournal() {
   if (!state.account && !state.demo) return status('Bitte zuerst mit Microsoft anmelden oder „Demo“ wählen.', 'error');
   if (!tb.open) {
     tb.open = true; document.body.classList.add('jr-open');
-    try { localStorage.setItem('mw-journal', '1'); } catch { }
+    tb.dpOpen = tb.tagsOpen = tb.pagesOpen = tb.archOpen = false;   // Karten links beim Öffnen zugeklappt
     history.pushState({ tb: 'jr' }, ''); tb.jrPushed = true;
   }
   tbRender(); tbLoad(true);
@@ -361,7 +361,8 @@ function tbHide() {
   try { localStorage.removeItem('mw-journal'); } catch { }
 }
 function tbCloseJournal() { if (tb.jrPushed) history.back(); else tbHide(); }
-function tbResume() { try { if (localStorage.getItem('mw-journal') === '1') { tb.filter.kind = 'eintrag'; tb.layout = 'raster'; tbOpenJournal(); } } catch { } }
+// Beim Start immer der Plan in der Tagesansicht – das Tagebuch öffnet sich nicht mehr von selbst.
+function tbResume() { try { localStorage.removeItem('mw-journal'); } catch { } }
 function tbShowDlg() {
   const d = $('jrDlg');
   if (!d.open) { if (QUICK) d.show(); else { d.showModal(); history.pushState({ tb: 'dlg' }, ''); tb.dlgPushed = true; } }
@@ -492,7 +493,7 @@ function tbDayPanel(day) {
       sum),
     h('div', { class: 'jr-dp-sec' }, h('h4', {}, 'Termine', h('button', { type: 'button', class: 'linkish', title: 'Termin im Outlook-Kalender anlegen', onclick: () => openEventDialog({ date: d0 }) }, '+ Termin')), evHost),
     h('div', { class: 'jr-dp-sec' }, h('h4', {}, 'Aufgaben'), tkHost, addForm));
-  det.open = !window.matchMedia('(max-width:980px)').matches || !!tb.dpOpen;
+  det.open = !!tb.dpOpen;
   det.addEventListener('toggle', () => { tb.dpOpen = det.open; });
   host.replaceChildren(det);
 }
@@ -551,11 +552,13 @@ function tbRenderArchive() {
   // An diesem Tag in früheren Jahren
   const t = new Date(), md = dayKey(t).slice(5), ty = String(t.getFullYear());
   const same = tbEntries().filter(m => m.date.slice(5) === md && m.date.slice(0, 4) !== ty).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
-  host.replaceChildren(h('details', { class: 'jr-ar', open: !window.matchMedia('(max-width:980px)').matches || !!f.period },
+  const det = h('details', { class: 'jr-ar', open: !!tb.archOpen || !!f.period },
     h('summary', {}, h('h2', {}, 'Archiv'), h('span', { class: 'muted small' }, live.length + ' insgesamt')),
     h('div', { class: 'jr-ar-list' }, rows),
     same.length ? h('div', { class: 'jr-otd' }, h('h4', {}, 'An diesem Tag'), same.map(m => h('button', { type: 'button', class: 'jr-ref', onclick: () => tbRead(m.id) },
-      h('b', { class: 'jr-otd-y' }, m.date.slice(0, 4)), m.thumbs && m.thumbs[0] ? h('img', { 'data-img': m.thumbs[0] + '-k.jpg', alt: '' }) : null, h('span', { class: 'jr-ref-title' }, tbTitleOf(m) || 'Bild')))) : null));
+      h('b', { class: 'jr-otd-y' }, m.date.slice(0, 4)), m.thumbs && m.thumbs[0] ? h('img', { 'data-img': m.thumbs[0] + '-k.jpg', alt: '' }) : null, h('span', { class: 'jr-ref-title' }, tbTitleOf(m) || 'Bild')))) : null);
+  det.addEventListener('toggle', () => { tb.archOpen = det.open; });
+  host.replaceChildren(det);
   tbFillImages(host);
 }
 function tbYearView(y, items) {
@@ -1054,12 +1057,13 @@ function tbRenderTags() {
     : [h('span', { class: 'muted small' }, 'Tags entstehen beim Schreiben mit #wort oder im Feld „Tags“.')]));
   const dl = $('jrTagList'); if (dl) dl.replaceChildren(...tags.map(({ t }) => h('option', { value: t })));
   // Ein- und Ausklappen (am PC); zugeklappt zeigt der Kopf die Zahl der Tags und einen gewählten Tag.
-  let zu = false; try { zu = localStorage.getItem('mw-tb-tags-zu') === '1'; } catch { }
+  // Beim Öffnen des Journals zugeklappt (tbOpenJournal setzt tb.tagsOpen zurück).
+  const zu = !tb.tagsOpen;
   const card = $('jrTagCard'), head = $('jrTagsHead');
   if (card && head) {
     card.classList.toggle('zu', zu); head.setAttribute('aria-expanded', String(!zu));
     $('jrTagsInfo').textContent = zu ? (tb.filter.tag ? '#' + tb.filter.tag + ' · ' : '') + tags.length : '';
-    head.onclick = () => { try { localStorage.setItem('mw-tb-tags-zu', zu ? '0' : '1'); } catch { } tbRenderTags(); };
+    head.onclick = () => { tb.tagsOpen = zu; tbRenderTags(); };
   }
 }
 

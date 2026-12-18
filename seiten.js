@@ -68,7 +68,7 @@ function tbRenderPages() {
     return h('button', { type: 'button', class: 'jr-ref' + (st ? ' faded' : ''), title: (p.props && p.props.rolle) || '', onclick: () => tbRead(p.id) },
       h('span', { class: 'jr-ref-title' }, TB_PAGES[k].icon + ' ' + p.title), st ? h('span', { class: 'muted small' }, st) : null, h('span', { class: 'jr-pg-n' }, n ? String(n) : '–'));
   });
-  const det = h('details', { class: 'jr-ar jr-pg', open: !window.matchMedia('(max-width:980px)').matches || !!tb.pagesOpen },
+  const det = h('details', { class: 'jr-ar jr-pg', open: !!tb.pagesOpen },
     h('summary', {}, h('h2', {}, 'Personen · Orte · Projekte'), h('span', { class: 'muted small' }, String(Object.keys(TB_PAGES).reduce((s, x) => s + tbPages(x).length, 0)))),
     tabs,
     h('div', { class: 'jr-pg-list' }, rows.length ? rows : h('span', { class: 'muted small' }, TB_PAGES[k].leer)),
