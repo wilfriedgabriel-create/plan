@@ -710,3 +710,52 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 .jr-share-q{width:100%;margin:2px 0 6px}
 @media (max-width:980px){.jr-pages{flex-basis:100%;padding:8px 10px!important}}
 @media (prefers-color-scheme:dark){.jr-kind.person{color:#7fc4bf}.jr-kind.ort{color:#9cc487}.jr-kind.projekt{color:#b9a0e0}.jr-pstatus.fertig{color:#9cc487}}
+
+/* Notizen in der Tagesansicht und Wahl beruflich/privat */
+.ev-tbnotes{display:flex;flex-direction:column;gap:3px;margin-top:6px}
+.ev-tbnote{display:flex;gap:6px;align-items:baseline;font-size:12.5px;font-weight:500;color:var(--ink-2);padding:3px 7px;border-radius:6px;background:color-mix(in srgb,var(--c) 7%,var(--surface));cursor:pointer;overflow-wrap:anywhere}
+.ev-tbnote:hover,.ev-tbnote:focus-visible{background:var(--accent-soft);color:var(--ink);outline:none}
+.ev-tbnote-i{flex:0 0 auto;color:var(--accent)}
+.nt{display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;padding:6px 9px;border-radius:8px;border:1px dashed var(--line);background:var(--surface-2);font-size:13px;flex:0 0 auto;color:var(--ink)}
+.nt:hover{border-color:var(--accent);background:var(--accent-soft)}
+.nt-time{font-size:12px;color:var(--ink-3);flex:0 0 auto}.nt-title{overflow-wrap:anywhere}.nt-img{color:var(--ink-3)}
+.phone-day .nt{padding:9px 12px;font-size:15px}
+.ev-kind{display:inline-flex;margin-top:10px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.ev-kind button{border:0;border-radius:0;padding:5px 10px;font-size:12.5px;background:transparent;color:var(--ink-2);box-shadow:none}
+.ev-kind button+button{border-left:1px solid var(--line)}
+.ev-kind button.on{background:var(--accent);color:#fff}
+
+/* Tags ein- und ausklappen */
+.jr-fold{width:100%;border:0;background:none;padding:0;cursor:pointer;color:inherit;text-align:left;box-shadow:none}
+.jr-fold-r{display:inline-flex;align-items:center;gap:8px}
+.jr-fold-i{font-size:13px;color:var(--ink-3);transition:transform .15s}
+.jr-tagcard.zu .jr-fold-i{transform:rotate(-90deg)}
+.jr-tagcard.zu .jr-tagcloud{display:none}.jr-tagcard.zu .card-head{margin-bottom:0}
+@media (max-width:980px){.jr-tagcard.zu .jr-tagcloud{display:flex}}
+/* Dokumente zum Termin */
+.ev-docs{display:flex;flex-direction:column;gap:4px;margin-top:12px}
+.ev-docs-h{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3)}
+.ev-doc-row{display:flex;gap:4px;align-items:stretch}
+.ev-doc-link{flex:1;min-width:0;text-align:left;padding:5px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line-soft);font-size:13px;overflow-wrap:anywhere}
+.ev-doc-link:hover{border-color:var(--accent);background:var(--accent-soft)}
+.ev-doc-link small{color:var(--ink-3)}
+.ev-doc-x{padding:0 9px;border-radius:8px;border:1px solid var(--line-soft);background:none;color:var(--ink-3)}
+.ev-doc-x:hover{color:var(--danger);border-color:var(--danger)}
+.ev-docs .ghost{align-self:flex-start;margin-top:2px}
+.ev-clip{position:absolute;top:4px;right:6px;font-size:12px;line-height:1}
+.ev-clip.with-n{right:26px}
+.ev.compact .ev-clip{position:static;font-size:10px}
+.doc-dlg{width:min(560px,calc(100vw - 32px))}
+.doc-box{display:grid;gap:10px;padding:18px 20px}
+.doc-box input{width:100%;font-size:14px}
+.doc-list{display:flex;flex-direction:column;gap:4px;max-height:min(55vh,460px);overflow:auto}
+.doc-item{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;padding:7px 10px;border-radius:8px;border:1px solid var(--line-soft);background:var(--surface-2)}
+.doc-item:hover{border-color:var(--accent);background:var(--accent-soft)}
+.doc-name{font-size:13.5px;overflow-wrap:anywhere}.doc-path{font-size:11.5px;color:var(--ink-3);overflow-wrap:anywhere}
+
+/* Notiz zur Aufgabe */
+.task-note{flex:0 0 auto;width:24px;height:24px;padding:0;border-radius:6px;border:1px solid transparent;background:none;color:var(--ink-3);font-size:13px;opacity:0;display:grid;place-items:center}
+.task:hover .task-note,.task-note:focus-visible,.task-note.on{opacity:1}
+.task-note.on{color:var(--accent);border-color:var(--line-soft);background:var(--accent-soft)}
+.task-note:hover{border-color:var(--accent);color:var(--accent)}
+@media (hover:none){.task-note{opacity:1}}

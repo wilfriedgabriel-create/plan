@@ -144,7 +144,7 @@ function tbFlush() {
     while (box.length) {
       const e = box[0], o = e.obj;
       try {
-        const tk = await tbTasksFromText(o.text, o.date);
+        const tk = await tbTasksFromText(o.text, o.date, o);
         if (tk.n) { o.text = tk.text; tasks += tk.n; await tbOut.set(box); }
         if (tk.err) throw tk.err;
         await tbUploadImgs(e.imgs); e.imgs = []; await tbOut.set(box);
@@ -361,7 +361,7 @@ function tbHide() {
   try { localStorage.removeItem('mw-journal'); } catch { }
 }
 function tbCloseJournal() { if (tb.jrPushed) history.back(); else tbHide(); }
-function tbResume() { try { if (localStorage.getItem('mw-journal') === '1') tbOpenJournal(); } catch { } }
+function tbResume() { try { if (localStorage.getItem('mw-journal') === '1') { tb.filter.kind = 'eintrag'; tb.layout = 'raster'; tbOpenJournal(); } } catch { } }
 function tbShowDlg() {
   const d = $('jrDlg');
   if (!d.open) { if (QUICK) d.show(); else { d.showModal(); history.pushState({ tb: 'dlg' }, ''); tb.dlgPushed = true; } }
@@ -408,20 +408,32 @@ async function tbEventsOn(day) {   // Termine eines Tages; teilt den Zwischenspe
   const list = await graphAll(`/me/calendarView?startDateTime=${encodeURIComponent(start.toISOString())}&endDateTime=${encodeURIComponent(end.toISOString())}&$orderby=start/dateTime&$top=100&$select=id,subject,start,end,isAllDay,location,categories,type,isOrganizer`);
   state.cache.set(key, list); return list;
 }
-async function tbAddTask(title, day) {   // neue Aufgabe in der gewählten To-Do-Liste, fällig am Tag
+async function tbAddTask(title, day, note) {   // neue Aufgabe in der gewählten To-Do-Liste, fällig am Tag
   const listId = $('taskList').value;
-  if (state.demo) { state.tasks.push({ id: 'demo' + Date.now() + Math.random().toString(36).slice(2, 5), title, listName: 'Aufgaben', dueDateTime: { dateTime: new Date(day + 'T12:00').toISOString().slice(0, -1), timeZone: 'UTC' } }); render(); return; }
+  if (state.demo) { state.tasks.push({ id: 'demo' + Date.now() + Math.random().toString(36).slice(2, 5), title, listName: 'Aufgaben', linkedResources: note ? [tbTaskRes(note)] : [], dueDateTime: { dateTime: new Date(day + 'T12:00').toISOString().slice(0, -1), timeZone: 'UTC' } }); render(); return; }
   if (!listId) throw new Error('Keine Aufgabenliste gefunden.');
-  const t = await graph(`/me/todo/lists/${listId}/tasks`, jsonBody('POST', { title, dueDateTime: { dateTime: day + 'T00:00:00', timeZone: TZ } }));
+  const t = await graph(`/me/todo/lists/${listId}/tasks`, jsonBody('POST', { title, dueDateTime: { dateTime: day + 'T00:00:00', timeZone: TZ }, ...(note ? { linkedResources: [tbTaskRes(note)] } : {}) }));
   state.tasks.push({ ...t, listId, listName: (state.lists.find(l => l.id === listId) || {}).displayName }); render();
 }
+// Verweis von einer To-Do-Aufgabe auf eine Tagebuch-Notiz (Graph: linkedResource). Der Link öffnet die Notiz im Journal.
+const TB_APP = 'Wilfrieds Journal';
+const tbTaskRes = note => ({ webUrl: backlink({ note: note.id }), applicationName: TB_APP, displayName: note.title || tbTitleOf(note) || 'Notiz', externalId: note.id });
+const tbTaskNote = t => ((t.linkedResources || []).find(l => l.applicationName === TB_APP && l.externalId) || {}).externalId || null;
+// Nach dem Speichern: eine aus einer Aufgabe heraus geschriebene Notiz mit dieser Aufgabe verknüpfen.
+async function tbLinkTask(obj) {
+  const k = obj.task; if (!k || k.linked) return;
+  const t = state.tasks.find(x => x.id === k.id), res = tbTaskRes(obj);
+  if (!state.demo) await graph(`/me/todo/lists/${k.listId}/tasks/${k.id}/linkedResources`, jsonBody('POST', res));
+  if (t) t.linkedResources = [...(t.linkedResources || []), res];
+  k.linked = true; renderTasks();
+}
 // „[ ] Text“-Zeilen werden beim Speichern zu To-Do-Aufgaben und danach als „[>] Text“ markiert
-async function tbTasksFromText(text, day) {
+async function tbTasksFromText(text, day, note) {
   const re = /^(\s*(?:[-•*]\s+)?)\[ \]\s+(.+)$/gm, found = [...text.matchAll(re)];
   if (!found.length || (!state.account && !state.demo)) return { text, n: 0, err: null };
   let n = 0, err = null;
   for (const m of found) {
-    try { await tbAddTask(m[2].trim(), day); n++; text = text.replace(m[0], m[1] + '[>] ' + m[2]); }
+    try { await tbAddTask(m[2].trim(), day, note); n++; text = text.replace(m[0], m[1] + '[>] ' + m[2]); }
     catch (e) { err = e; break; }
   }
   return { text, n, err };
@@ -1041,6 +1053,14 @@ function tbRenderTags() {
   $('jrTags').replaceChildren(...(tags.length ? tags.map(({ t, n }) => h('button', { type: 'button', class: 'jr-tag' + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), onclick: () => tbFilterTag(t) }, '#' + t, h('small', {}, ' ' + n)))
     : [h('span', { class: 'muted small' }, 'Tags entstehen beim Schreiben mit #wort oder im Feld „Tags“.')]));
   const dl = $('jrTagList'); if (dl) dl.replaceChildren(...tags.map(({ t }) => h('option', { value: t })));
+  // Ein- und Ausklappen (am PC); zugeklappt zeigt der Kopf die Zahl der Tags und einen gewählten Tag.
+  let zu = false; try { zu = localStorage.getItem('mw-tb-tags-zu') === '1'; } catch { }
+  const card = $('jrTagCard'), head = $('jrTagsHead');
+  if (card && head) {
+    card.classList.toggle('zu', zu); head.setAttribute('aria-expanded', String(!zu));
+    $('jrTagsInfo').textContent = zu ? (tb.filter.tag ? '#' + tb.filter.tag + ' · ' : '') + tags.length : '';
+    head.onclick = () => { try { localStorage.setItem('mw-tb-tags-zu', zu ? '0' : '1'); } catch { } tbRenderTags(); };
+  }
 }
 
 /* ---------- Karte „Notizen“ in der Tagesansicht von MyWeek ---------- */
@@ -1048,20 +1068,25 @@ function tbRenderDayCard() {
   const host = $('tbDay'); if (!host) return;
   const day = dayKey(state.anchor);
   const items = tbLive().filter(m => m.date === day && m.kind === 'notiz').sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-  host.replaceChildren(...items.map(m => h('button', { class: 'tb-day-item', onclick: () => tbRead(m.id) },
+  // In der Tagesansicht stehen die Notizen im Plan – hier keine zweite Liste.
+  if (tbDayView()) host.replaceChildren(...(dayNotes(day).length ? [h('span', { class: 'muted small' }, 'Einträge und Notizen des Tages stehen im Plan – zum Lesen oder Ergänzen anklicken.')] : []));
+  else host.replaceChildren(...items.map(m => h('button', { class: 'tb-day-item', onclick: () => tbRead(m.id) },
     h('span', { class: 'tb-day-time' }, m.time || '–'),
     h('span', { class: 'tb-day-title' }, tbTitleOf(m)),
     m.thumbs && m.thumbs.length ? h('span', { class: 'tb-day-img', title: m.thumbs.length + ' Bild(er)' }, '▣') : null)));
   const can = !!(state.account || state.demo);
   $('tbWriteBtn').disabled = !can; $('tbOpenBtn').disabled = !can;
 }
-function tbRefreshViews() { tbRender(); tbRenderDayCard(); renderSelection(); }
-// In der Karte „Termin und OneNote“: Tagebuch-Notizen zum gewählten Termin
-function tbEventNotes(e) {
+// Nach Änderungen im Tagebuch auch den Plan neu zeichnen, damit die Notizen in der Tagesansicht stimmen (nicht im Notizfenster).
+function tbRefreshViews() { tbRender(); if (QUICK) { tbRenderDayCard(); renderSelection(); } else render(); }
+const tbDayView = () => MOBILE || state.view === 'day';
+// In der Karte „Termin“: Tagebuch-Notizen zum gewählten Termin. In der Tagesansicht stehen sie schon im Plan und werden hier nicht wiederholt.
+function tbEventNotes(e, write) {
   if (!state.account && !state.demo) return null;
   const notes = tbLive().filter(m => m.event && m.event.id === e.id);
-  return h('div', { class: 'tb-evnotes' }, notes.map(m => h('button', { class: 'tb-day-item', onclick: () => tbRead(m.id) }, h('span', { class: 'tb-day-title' }, '✎ ' + tbTitleOf(m)))),
-    h('button', { class: 'ghost', onclick: () => tbEdit(null, { kind: 'notiz', date: dayKey(evStart(e)), event: e, title: e.subject || '' }) }, '✎ Notiz im Tagebuch'));
+  if (!write && !notes.length) return null;
+  return h('div', { class: 'tb-evnotes' }, tbDayView() ? null : notes.map(m => h('button', { class: 'tb-day-item', onclick: () => tbRead(m.id) }, h('span', { class: 'tb-day-title' }, '✎ ' + tbTitleOf(m)))),
+    write && h('button', { class: 'ghost', onclick: () => tbEdit(null, { kind: 'eintrag', date: dayKey(evStart(e)), event: e, title: e.subject || '' }) }, notes.length ? '✎ Weiterer Eintrag im Tagebuch' : '✎ Eintrag im Tagebuch'));
 }
 
 /* ---------- Einzelansicht ---------- */
@@ -1079,7 +1104,8 @@ async function tbRead(id) {
       h('div', { class: 'jr-read-head' },
         h('div', { class: 'jr-meta' }, tbIsPage(o) ? h('span', { class: 'jr-kind ' + o.kind }, TB_KIND[o.kind]) : tbKindSwitch(o), tbIsPage(o) ? null : h('span', {}, tbLongDate(o.date) + (o.time ? ', ' + o.time + ' Uhr' : '')),
           o.weather ? h('span', { title: tbWxTitle(o.weather) }, tbWx(o.weather) + (o.weather.place ? ' · ' + o.weather.place : '')) : null,
-          o.event ? h('span', { class: 'jr-evtag' }, '📅 ' + o.event.subject + (o.event.when ? ' · ' + o.event.when : '')) : null, tbPlaceChip(o)),
+          o.event ? h('span', { class: 'jr-evtag' }, '📅 ' + o.event.subject + (o.event.when ? ' · ' + o.event.when : '')) : null,
+          o.task ? h('span', { class: 'jr-evtag', title: 'Notiz zu dieser Aufgabe in Microsoft To Do' }, '☐ ' + o.task.title) : null, tbPlaceChip(o)),
         h('span', { class: 'spacer' }),
         o.onenote ? h('button', { class: 'ghost', title: 'Die ausgegebene Seite in OneNote öffnen', onclick: async () => { await resolveLink(o.onenote); openOneNote(o.onenote); } }, 'In OneNote') : null,
         h('button', { class: 'ghost', title: o.onenote ? 'Neu nach OneNote ausgeben (ersetzt die bisherige Seite)' : 'Als Seite in OneNote ausgeben (Persönlich › Tagebuch)', onclick: () => tbExportObj(o) }, o.onenote ? '↻' : '→ OneNote'),
@@ -1196,8 +1222,19 @@ async function tbQuickStart() {
     status('');
   }
   tbQuickNew();
+  window.mwNotizVorlage();
 }
 function tbQuickNew() { if (!$('jrDlg').open && (state.account || state.demo)) tbEdit(null, { kind: 'notiz' }); }
+// Vorlage von außen (Horoskop-Werkstatt, Astrosophie): die Notiz mit Titel und Text vorbelegt öffnen; gespeichert wird erst auf Knopfdruck.
+window.mwNotizVorlage = async () => {
+  if (!QUICK || !HOST || !(state.account || state.demo) || (!state.demo && !tb.loaded)) return;
+  let v = null;
+  try { v = await (await fetch('/api/vorlage', { headers: { 'X-MeineWoche': '1' }, cache: 'no-store' })).json(); } catch { }
+  if (!v || (!v.titel && !v.text)) return;
+  const dirty = $('jrDlg').open && tb.ed && tb.ed.dirty;
+  tbEdit(null, { kind: 'notiz', title: v.titel || '', text: v.text || '' });
+  status(dirty ? 'Die Vorlage wurde an die noch offene Notiz angehängt – prüfen und speichern.' : `„${v.titel || 'Notiz'}“ ist vorbereitet – prüfen, ergänzen und speichern.`);
+};
 
 function tbDraftGet(o) {
   if (state.demo) return null;
@@ -1227,6 +1264,7 @@ function tbEdit(o, opts = {}) {
     o, kind: src.kind || opts.kind || 'eintrag', tags: [...(src.tags || [])], weather: o ? o.weather || null : opts.weather || null, dirty: !!draft,
     wxKeep: !o && !!opts.weather,   // Ort und Wetter eines geteilten Bildes auch für frühere Tage behalten
     event: o ? o.event || null : opts.event ? { id: opts.event.id, subject: opts.event.subject || '', when: tbTimeOf(opts.event) } : null,
+    task: o ? o.task || null : opts.task ? { id: opts.task.id, listId: opts.task.listId, title: opts.task.title } : null,
     imgs: o ? o.images.map(i => ({ ...i })) : [], removed: [],
     props: { ...(src.props || opts.props || {}) }   // Angaben von Personen, Orten, Projekten
   };
@@ -1425,7 +1463,7 @@ async function tbSave(say) {
   const obj = {
     v: 1, ...(o || {}), id: o ? o.id : tbId(page ? 'p' : f.kind === 'notiz' ? 'n' : 'e'), kind: f.kind, date: f.date, time: page ? '' : f.time, title, text,
     props: page ? tbCleanProps(f.props) : undefined,
-    event: ed.event || null, tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h })),
+    event: ed.event || null, task: ed.task || null, tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h })),
     weather: page ? null : !o && f.date !== dayKey(new Date()) && !ed.wxKeep ? null : ed.weather, created: o ? o.created : now, updated: now
   };
   const btn = $('jrDlg').querySelector('.jr-save'); btn.disabled = true;
@@ -1449,13 +1487,14 @@ async function tbSave(say) {
       tb.urls.set(i.id + '-k.jpg', Promise.resolve(i.url));
       i.fresh = false; i.full = i.thumb = null;
     }
-    const tk = await tbTasksFromText(text, f.date);
+    const tk = await tbTasksFromText(text, f.date, obj);
     if (tk.n) { obj.text = text = tk.text; $('jrDlg').querySelector('.jr-text-in').value = text; }
     if (tk.err) throw new Error('Aufgabe konnte nicht angelegt werden: ' + errText(tk.err));
     say('Wird gespeichert …');
     await tbStore.saveObj(obj);
     tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj);
     await tbPushIndex([tbMeta(obj)]);
+    if (obj.task && !obj.task.linked) { try { await tbLinkTask(obj); await tbStore.saveObj(obj); tb.objs.set(obj.id, obj); } catch (err) { status('Gespeichert, aber nicht mit der Aufgabe verknüpft: ' + errText(err), 'error'); } }
     for (const id of [...ed.removed, ...(wait ? wait.removed : [])]) { tbStore.delImg(id + '.jpg').catch(() => { }); tbStore.delImg(id + '-k.jpg').catch(() => { }); }
     if (wait) await tbOut.set((await tbOut.get()).filter(x => x.obj.id !== obj.id));
     tbDraftClear(); clearTimeout(tbDraftTimer); ed.dirty = false;
@@ -1569,7 +1608,7 @@ function tbDemo() {
 /* ---------- Bedienelemente verbinden (aus bind() in app.js) ---------- */
 function tbBind() {
   try { const l = localStorage.getItem('mw-tb-layout'); tb.layout = l === 'raster' || l === 'netz' ? l : 'liste'; tb.netObjs = localStorage.getItem('mw-tb-netobj') === '1'; tb.netLive = localStorage.getItem('mw-tb-netlive') !== '0'; } catch { }
-  $('journalBtn').onclick = () => { tb.filter.kind = ''; tbOpenJournal(); };
+  $('journalBtn').onclick = () => { tb.filter.kind = 'eintrag'; tb.layout = 'raster'; tbOpenJournal(); };   // Tagebuch beginnt immer mit „Einträge“ im Raster
   $('tbOpenBtn').onclick = () => { tb.filter.kind = 'notiz'; tbOpenJournal(); };
   $('jrBack').onclick = tbCloseJournal;
   $('jrNewEntry').onclick = () => tbEdit(null, { kind: 'eintrag', date: tb.filter.day || undefined });

@@ -72,6 +72,46 @@ function evDays(e) {
 }
 function taskDue(t) { return t.dueDateTime ? startOfDay(graphDate(t.dueDateTime, false)) : null; }
 function eventColor(e) { const n = (e.categories || [])[0]; return (n && state.categoryMap[n]) || null; }
+// Manche Termine tragen als Ort den Text „false“ o. Ä. – nicht anzeigen.
+const realText = s => (s && !/^(false|null|undefined)$/i.test(String(s).trim())) ? s : '';
+// Tagebuch-Einträge und -Notizen eines Tages (ohne Seiten), nach Uhrzeit.
+function dayNotes(k) { try { return tbLive().filter(m => m.date === k && (m.kind === 'notiz' || m.kind === 'eintrag')).sort((a, b) => (a.time || '').localeCompare(b.time || '')); } catch { return []; } }
+const noteMin = m => { const [hh, mm] = String(m.time || '').split(':').map(Number); return isNaN(hh) ? null : hh * 60 + (mm || 0); };
+// Beruflicher Termin → Notiz in OneNote, privater Termin → Notiz im Tagebuch.
+// Reihenfolge: eigene Wahl für diesen Betreff, dann vorhandene Notiz, dann Outlook-Kategorie (privat, persönlich, Familie, Freizeit, Freunde).
+const PRIV_CAT = /privat|persönlich|famil|freizeit|freund/i;
+function evKind(e) {
+  const subj = (e.subject || '').trim().toLowerCase(), own = (store.data.prefs.noteKind || {})[subj];
+  if (own) return own;
+  if (store.data.links[e.id]) return 'beruflich';
+  try { if (tbLive().some(m => m.event && m.event.id === e.id)) return 'privat'; } catch { }
+  return (e.categories || []).some(c => PRIV_CAT.test(c)) ? 'privat' : 'beruflich';
+}
+function setEvKind(e, kind) {
+  const p = store.data.prefs; (p.noteKind = p.noteKind || {})[(e.subject || '').trim().toLowerCase()] = kind;
+  store.save(); renderSelection();
+}
+// Notiz als Zeile im Termin (Tagesansicht): Klick öffnet sie zum Lesen und Ergänzen.
+function noteLine(m) {
+  const open = ev => { ev.stopPropagation(); ev.preventDefault(); tbRead(m.id); };
+  return h('span', { class: 'ev-tbnote', role: 'button', tabindex: '0', title: 'Notiz lesen oder ergänzen', onclick: open, onkeydown: ev => { if (ev.key === 'Enter' || ev.key === ' ') open(ev); } },
+    h('span', { class: 'ev-tbnote-i' }, '✎'), h('span', {}, tbTitleOf(m)));
+}
+// Notiz ohne Termin als eigene Karte in der Tagesansicht.
+function noteChip(m) {
+  return h('button', { class: 'nt', title: 'Notiz lesen oder ergänzen', onclick: ev => { ev.stopPropagation(); tbRead(m.id); } },
+    h('span', { class: 'nt-time' }, m.time || '✎'), h('span', { class: 'nt-title' }, tbTitleOf(m)),
+    m.thumbs && m.thumbs.length ? h('span', { class: 'nt-img', title: m.thumbs.length + ' Bild(er)' }, '▣') : null);
+}
+// Termine und Notizen eines Tages für die Tagesansicht: Notizen zum Termin stehen im Termin, die übrigen als eigene Karten nach Uhrzeit.
+function dayItems(k, events) {
+  const notes = dayNotes(k), ids = new Set(events.map(e => e.id));
+  const evItems = events.map(e => ({ min: e.isAllDay || dayKey(evStart(e)) !== k ? -1 : evStart(e).getHours() * 60 + evStart(e).getMinutes(), e, notes: notes.filter(m => m.event && m.event.id === e.id) }));
+  const free = notes.filter(m => !(m.event && ids.has(m.event.id))).map(m => ({ min: noteMin(m) ?? -1, m }));
+  return [...evItems, ...free].sort((a, b) => a.min - b.min);
+}
+const itemEl = (x, k) => x.e ? eventChip(x.e, false, k, x.notes) : noteChip(x.m);
+const itemBand = x => x.min < 0 ? -1 : BANDS.findIndex(b => x.min / 60 < b.until);
 
 /* ---------- Statusanzeige ---------- */
 let statusTimer;
@@ -208,7 +248,7 @@ async function loadTasks() {
   const lists = await graphAll('/me/todo/lists');
   state.lists = lists;
   const filter = encodeURIComponent("status ne 'completed'");
-  const per = await Promise.all(lists.map(l => graphAll(`/me/todo/lists/${l.id}/tasks?$filter=${filter}&$top=100`).then(ts => ts.map(t => ({ ...t, listId: l.id, listName: l.displayName }))).catch(() => [])));
+  const per = await Promise.all(lists.map(l => graphAll(`/me/todo/lists/${l.id}/tasks?$filter=${filter}&$top=100&$expand=linkedResources`).catch(() => graphAll(`/me/todo/lists/${l.id}/tasks?$filter=${filter}&$top=100`)).then(ts => ts.map(t => ({ ...t, listId: l.id, listName: l.displayName }))).catch(() => [])));
   state.tasks = per.flat();
   const sel = $('taskList'), def = lists.find(l => l.wellknownListName === 'defaultList') || lists[0];
   const prev = sel.value;
@@ -254,11 +294,11 @@ function buckets() {
   for (const b of map.values()) b.events.sort((a, b2) => (b2.isAllDay ? 1 : 0) - (a.isAllDay ? 1 : 0) || evStart(a) - evStart(b2));
   return map;
 }
-function eventChip(e, compact, day) {
+function eventChip(e, compact, day, notes) {
   const s = evStart(e), end = evEnd(e), color = eventColor(e), hasNote = !!store.data.links[e.id];
   const multi = evDays(e).length > 1, firstDay = dayKey(s) === day;
   const time = e.isAllDay ? (compact ? '' : 'Ganztägig') : (multi && !firstDay ? '' : (compact ? fmtTime(s) : `${fmtTime(s)} – ${fmtTime(end)}`));
-  const tip = [e.subject, e.isAllDay ? 'Ganztägig' : `${fmtDate(s, { weekday: 'short', day: '2-digit', month: '2-digit' })} ${fmtTime(s)} – ${fmtTime(end)}`, e.location?.displayName, (e.categories || []).join(', '), hasNote ? 'OneNote-Notiz vorhanden' : ''].filter(Boolean).join('\n');
+  const tip = [e.subject, e.isAllDay ? 'Ganztägig' : `${fmtDate(s, { weekday: 'short', day: '2-digit', month: '2-digit' })} ${fmtTime(s)} – ${fmtTime(end)}`, realText(e.location?.displayName), (e.categories || []).join(', '), hasNote ? 'OneNote-Notiz vorhanden' : ''].filter(Boolean).join('\n');
   return h('button', {
     class: 'ev' + (compact ? ' compact' : '') + (e.isAllDay ? ' allday' : '') + (e.id === state.selectedId ? ' selected' : ''),
     style: color ? `--c:${color}` : null, title: tip, 'data-id': e.id,
@@ -267,8 +307,10 @@ function eventChip(e, compact, day) {
   },
     time && h('span', { class: 'ev-time' }, time),
     h('span', { class: 'ev-title' }, e.subject || '(Ohne Titel)'),
-    !compact && e.location?.displayName && h('span', { class: 'ev-loc' }, e.location.displayName),
-    hasNote && h('span', { class: 'ev-note', 'aria-label': 'OneNote-Notiz vorhanden' }, 'N'));
+    !compact && realText(e.location?.displayName) && h('span', { class: 'ev-loc' }, e.location.displayName),
+    hasNote && h('span', { class: 'ev-note', 'aria-label': 'OneNote-Notiz vorhanden' }, 'N'),
+    (docsOf(e).length || docsCache.get(e.id)?.att?.length) ? h('span', { class: 'ev-clip' + (hasNote ? ' with-n' : ''), title: 'Dokumente verknüpft' }, '📎') : null,
+    notes && notes.length > 0 && h('span', { class: 'ev-tbnotes' }, notes.map(noteLine)));
 }
 function taskChip(t) {
   return h('button', { class: 'tk', title: `Aufgabe: ${t.title}\n${t.listName || ''}`, onclick: ev => { ev.stopPropagation(); revealTask(t.id); } },
@@ -312,22 +354,24 @@ function renderWeek(host, map, single) {
   const grid = h('div', { class: 'week' + (single ? ' one' : '') });
   grid.append(h('div', { class: 'w-corner' }), ...days.map(x => h('div', { class: 'day-head' + x.cls },
     h('span', { class: 'day-name' }, h('span', { class: 'long' }, DAY_LONG[x.i]), h('span', { class: 'short' }, DAY_NAMES[x.i])), single ? dayHeadExtras(x.d) : [h('span', { class: 'day-num' }, String(x.d.getDate())), skyLine(x.d, false)])));
+  const one = single ? dayItems(days[0].k, days[0].b.events) : null;   // Tagesansicht: Termine und Notizen gemeinsam
   const cell = (x, items, extra, band) => h('div', { class: 'w-cell' + x.cls + (extra || ''), onclick: () => openEventDialog({ date: x.d, band }), title: 'Klicken, um einen Termin oder eine Aufgabe anzulegen' }, items);
-  const top = days.map(x => [...x.b.events.filter(e => bandOf(e, x.k) === -1).map(e => eventChip(e, false, x.k)), ...x.b.tasks.map(taskChip)]);
+  const top = single ? [[...one.filter(x => itemBand(x) === -1).map(x => itemEl(x, days[0].k)), ...days[0].b.tasks.map(taskChip)]]
+    : days.map(x => [...x.b.events.filter(e => bandOf(e, x.k) === -1).map(e => eventChip(e, false, x.k)), ...x.b.tasks.map(taskChip)]);
   if (top.some(t => t.length)) grid.append(h('div', { class: 'w-label top' }, h('span', { class: 'w-name' }, 'Ganztägig'), h('span', { class: 'w-range' }, 'Aufgaben')), ...days.map((x, i) => cell(x, top[i], ' top', -1)));
   BANDS.forEach((band, bi) => grid.append(
     h('div', { class: 'w-label band' + bi }, h('span', { class: 'w-name' }, band.name), h('span', { class: 'w-range' }, band.range + ' Uhr')),
-    ...days.map(x => cell(x, x.b.events.filter(e => bandOf(e, x.k) === bi).map(e => eventChip(e, false, x.k)), ' band' + bi, bi))));
+    ...days.map(x => cell(x, single ? one.filter(y => itemBand(y) === bi).map(y => itemEl(y, x.k)) : x.b.events.filter(e => bandOf(e, x.k) === bi).map(e => eventChip(e, false, x.k)), ' band' + bi, bi))));
   host.replaceChildren(grid);
 }
 // Handy: nur der Tag als einfache Liste – Sonnenzeiten, dann Ganztägiges und Aufgaben, dann die Termine mit Uhrzeit (ohne Zeitleiste).
 function renderPhoneDay(host, map) {
   const d = startOfDay(state.anchor), k = dayKey(d), b = map.get(k) || { events: [], tasks: [] };
-  const top = b.events.filter(e => bandOf(e, k) === -1), timed = b.events.filter(e => bandOf(e, k) !== -1);
-  const items = [...top.map(e => eventChip(e, false, k)), ...b.tasks.map(taskChip), ...timed.map(e => eventChip(e, false, k))];
+  const all = dayItems(k, b.events), top = all.filter(x => x.min < 0), timed = all.filter(x => x.min >= 0);
+  const items = [...top.map(x => itemEl(x, k)), ...b.tasks.map(taskChip), ...timed.map(x => itemEl(x, k))];
   host.replaceChildren(h('div', { class: 'phone-day' },
     h('div', { class: 'phone-sun' }, dayHeadExtras(d)[0]), skyLine(d, true),
-    items.length ? items : h('div', { class: 'empty' }, state.account || state.demo ? 'Keine Termine und Aufgaben an diesem Tag.' : 'Nach der Anmeldung erscheinen hier deine Termine.'),
+    items.length ? items : h('div', { class: 'empty' }, state.account || state.demo ? 'Keine Termine, Aufgaben und Notizen an diesem Tag.' : 'Nach der Anmeldung erscheinen hier deine Termine.'),
     h('button', { class: 'ghost phone-add', onclick: () => openEventDialog({ date: d }) }, '+ Termin oder Aufgabe')));
 }
 function renderMonth(host, map) {
@@ -378,10 +422,18 @@ function renderTasks() {
     const cb = h('input', { type: 'checkbox', 'aria-label': `${t.title} erledigen` });
     const row = h('label', { class: 'task', 'data-id': t.id }, cb,
       h('span', { class: 'task-text' }, h('span', { class: 'task-title' }, t.title), state.lists.length > 1 && h('span', { class: 'task-list' }, t.listName)),
-      label && h('span', { class: 'due' + (diff < 0 ? ' overdue' : diff === 0 ? ' now' : '') }, label));
+      label && h('span', { class: 'due' + (diff < 0 ? ' overdue' : diff === 0 ? ' now' : '') }, label),
+      taskNoteBtn(t));
     cb.addEventListener('change', () => completeTask(t, row, cb));
     return row;
   }));
+}
+// Notiz zur Aufgabe: vorhandene öffnen (Verweis in To Do), sonst neue Notiz schreiben und verknüpfen.
+function taskNoteBtn(t) {
+  if (!state.account && !state.demo) return null;
+  const id = tbTaskNote(t), has = id && tb.index.items[id] && !tb.index.items[id].deleted;
+  const go = ev => { ev.preventDefault(); ev.stopPropagation(); if (has) tbRead(id); else tbEdit(null, { kind: 'notiz', title: t.title, task: t }); };
+  return h('button', { type: 'button', class: 'task-note' + (has ? ' on' : ''), title: has ? 'Notiz zu dieser Aufgabe öffnen' : 'Notiz zu dieser Aufgabe schreiben', onclick: go }, '✎');
 }
 function revealTask(id) {
   const row = [...document.querySelectorAll('.task')].find(r => r.dataset.id === id); if (!row) return;
@@ -559,18 +611,150 @@ async function selectEvent(e, open) {
 }
 function renderSelection() {
   const e = selectedEvent(), host = $('selection');
-  $('noteActions').classList.toggle('hidden', !e); $('eventActions').classList.toggle('hidden', !e);
-  if (!e) { host.className = 'selection muted'; host.textContent = 'Wähle einen Termin aus.'; return; }
-  const s = evStart(e), end = evEnd(e), link = store.data.links[e.id], color = eventColor(e);
+  $('eventActions').classList.toggle('hidden', !e);
+  if (!e) { $('noteActions').classList.add('hidden'); host.className = 'selection muted'; host.textContent = 'Wähle einen Termin aus.'; return; }
+  const s = evStart(e), end = evEnd(e), link = store.data.links[e.id], color = eventColor(e), kind = evKind(e), priv = kind === 'privat';
   const when = e.isAllDay ? fmtDate(s, { weekday: 'long', day: 'numeric', month: 'long' }) + ' · ganztägig'
     : `${fmtDate(s, { weekday: 'long', day: 'numeric', month: 'long' })} · ${fmtTime(s)} – ${fmtTime(end)} Uhr`;
   host.className = 'selection'; host.style.cssText = color ? `--c:${color}` : '';
-  host.replaceChildren(h('div', { class: 'sel-title' }, e.subject || '(Ohne Titel)'), h('div', { class: 'sel-meta' }, when),
-    e.location?.displayName && h('div', { class: 'sel-meta' }, e.location.displayName),
+  // replaceChildren schreibt false/null sonst als Text („false“) – deshalb vorher aussieben.
+  host.replaceChildren(...[h('div', { class: 'sel-title' }, e.subject || '(Ohne Titel)'), h('div', { class: 'sel-meta' }, when),
+    realText(e.location?.displayName) && h('div', { class: 'sel-meta' }, e.location.displayName),
     (e.categories || []).length > 0 && h('div', { class: 'tags' }, e.categories.map(c => h('span', { class: 'tag', style: state.categoryMap[c] ? `--c:${state.categoryMap[c]}` : null }, c))),
-    tbEventNotes(e));
+    kindSwitch(e, kind), tbEventNotes(e, priv), docsBox(e)].filter(x => x != null && x !== false && x !== ''));
+  $('noteActions').classList.toggle('hidden', priv && !link);
   $('createPageBtn').classList.toggle('hidden', !!link); $('openPageBtn').classList.toggle('hidden', !link);
   $('sectionSelect').closest('.field').classList.toggle('hidden', !!link);
+}
+// Umschalter in der Karte „Termin“: Die Wahl gilt für alle Termine mit diesem Betreff.
+function kindSwitch(e, kind) {
+  const b = (k, label) => h('button', { type: 'button', class: kind === k ? 'on' : null, 'aria-pressed': kind === k, onclick: () => kind !== k && setEvKind(e, k) }, label);
+  return h('div', { class: 'ev-kind', role: 'group', title: 'Gilt für alle Termine „' + (e.subject || '') + '“' }, b('beruflich', 'OneNote'), b('privat', 'Tagebuch'));
+}
+/* ---------- Dokumente zum Termin ----------
+   Verknüpfte OneDrive-Dokumente stehen als Zeile „Dokument: <Link>“ im Outlook-Termin (so auch am Handy und in Outlook sichtbar)
+   und zusätzlich in store.data.docs; hat der Termin eine OneNote-Terminnotiz, wird der Link dort ebenfalls angehängt.
+   Anhänge, die in Outlook am Termin hängen, werden mit angezeigt. */
+const DOC_SCOPES = ['Files.Read'];   // erst beim ersten Verknüpfen angefordert
+const docsOf = e => ((store.data.docs || {})[e.id]) || [];
+function setDocs(e, list) { const d = store.data.docs = store.data.docs || {}; if (list.length) d[e.id] = list; else delete d[e.id]; store.save(); }
+const demoEv = e => state.demo || String(e.id).startsWith('demo') || !state.account;
+const docsCache = new Map();   // Termin-ID → { at, att: [Outlook-Anhänge] }
+function docLinksIn(html) {
+  const doc = new DOMParser().parseFromString(html || '', 'text/html'), out = [];
+  doc.querySelectorAll('a[href]').forEach(a => { const b = a.closest('p,div,li') || a.parentElement; if (b && /^\s*Dokument:/.test(b.textContent)) out.push({ name: a.textContent.trim() || a.getAttribute('href'), url: a.getAttribute('href') }); });
+  return out;
+}
+// Liest und ändert den Beschreibungstext eines Termins. Gibt 'teilnehmer' zurück, wenn der Termin Eingeladene hat (dann nichts eintragen).
+async function editEventBody(e, change) {
+  const path = `/me/events/${encodeURIComponent(e.id)}`, ev = await graph(path + '?$select=id,body,attendees');
+  if ((ev.attendees || []).length) return 'teilnehmer';
+  const old = ev.body?.contentType === 'html' ? (ev.body.content || '') : (ev.body?.content?.trim() ? `<p>${esc(ev.body.content).replace(/\r?\n/g, '<br />')}</p>` : '');
+  const content = change(old); if (content == null || content === old) return 'gleich';
+  await graph(path, { ...jsonBody('PATCH', { body: { contentType: 'html', content } }), scopes: WRITE_CAL });
+  return 'ok';
+}
+const beforeBodyEnd = (html, line) => { const i = html.toLowerCase().lastIndexOf('</body>'); return i >= 0 ? html.slice(0, i) + line + html.slice(i) : html + line; };
+async function loadEventDocs(e, force) {
+  if (demoEv(e)) return;
+  const c = docsCache.get(e.id); if (!force && c && Date.now() - c.at < 60000) return;
+  docsCache.set(e.id, { at: Date.now(), att: c ? c.att : [] });
+  const [body, att] = await Promise.all([
+    graph(`/me/events/${encodeURIComponent(e.id)}?$select=body`).catch(() => null),
+    graph(`/me/events/${encodeURIComponent(e.id)}/attachments?$select=id,name,size,isInline`).then(r => (r.value || []).filter(a => !a.isInline)).catch(() => [])]);
+  docsCache.set(e.id, { at: Date.now(), att });
+  if (body) {   // Links, die in Outlook (z. B. am Handy) dazugekommen oder entfernt worden sind, übernehmen
+    const inBody = docLinksIn(body.body?.content), mine = docsOf(e);
+    const merged = [...inBody, ...mine.filter(d => d.notInOutlook && !inBody.some(x => x.url === d.url))];
+    if (JSON.stringify(merged) !== JSON.stringify(mine)) setDocs(e, merged);
+  }
+  if (selectedEvent()?.id === e.id) renderSelection();
+  if (docsOf(e).length || att.length) render();
+}
+function docsBox(e) {
+  const c = docsCache.get(e.id), att = c ? c.att : [], docs = docsOf(e);
+  if (!c) loadEventDocs(e).catch(() => { });
+  const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  return h('div', { class: 'ev-docs' },
+    h('div', { class: 'ev-docs-h' }, 'Dokumente'),
+    docs.map(d => h('div', { class: 'ev-doc-row' },
+      h('button', { type: 'button', class: 'ev-doc-link', title: d.url, onclick: () => openExternal(d.url) }, '📄 ', d.name),
+      h('button', { type: 'button', class: 'ev-doc-x', title: 'Verknüpfung lösen', onclick: () => removeDoc(e, d) }, '×'))),
+    att.map(a => h('div', { class: 'ev-doc-row' },
+      h('button', { type: 'button', class: 'ev-doc-link', title: 'Anhang aus Outlook herunterladen', onclick: () => openAttachment(e, a) }, '📎 ', a.name, h('small', {}, ' · ' + fmtSize(a.size || 0))))),
+    !docs.length && !att.length && h('div', { class: 'muted small' }, demoEv(e) ? 'Im Demomodus nicht verfügbar.' : 'Noch keine Dokumente.'),
+    h('button', { type: 'button', class: 'ghost', disabled: demoEv(e), onclick: () => pickDoc(e) }, '+ Dokument verknüpfen'));
+}
+async function openAttachment(e, a) {
+  try {
+    status(`„${a.name}“ wird geladen …`, 'busy');
+    const x = await graph(`/me/events/${encodeURIComponent(e.id)}/attachments/${encodeURIComponent(a.id)}`);
+    if (x.sourceUrl) { status(''); return openExternal(x.sourceUrl); }   // Verweis-Anhang (Cloud-Datei)
+    if (!x.contentBytes) return status('Dieser Anhang lässt sich hier nicht öffnen – bitte in Outlook.', 'error');
+    const bin = atob(x.contentBytes), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([u8], { type: x.contentType || 'application/octet-stream' }));
+    const link = h('a', { href: url, download: a.name }); document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    status(`„${a.name}“ wurde in den Download-Ordner gespeichert.`);
+  } catch (err) { status('Anhang konnte nicht geladen werden: ' + errText(err), 'error'); }
+}
+// Auswahl aus OneDrive: zuletzt benutzte Dateien, Suche über Namen und Inhalt.
+function pickDoc(e) {
+  let dlg = $('docDlg');
+  if (!dlg) { dlg = h('dialog', { id: 'docDlg', class: 'dlg doc-dlg' }); document.body.append(dlg); }
+  const list = h('div', { class: 'doc-list' }, h('div', { class: 'muted small' }, 'Zuletzt benutzte Dateien werden geladen …'));
+  const q = h('input', { type: 'search', placeholder: 'In OneDrive suchen …', 'aria-label': 'In OneDrive suchen' });
+  const show = (items, empty) => list.replaceChildren(...(items.length ? items.map(it => {
+    const path = decodeURIComponent((it.parentReference?.path || '').replace(/^\/drive(s\/[^/]+)?\/root:?/, '')) || '/';
+    return h('button', { type: 'button', class: 'doc-item', onclick: () => { dlg.close(); addDoc(e, { name: it.name, url: it.webUrl }); } },
+      h('span', { class: 'doc-name' }, (it.folder ? '📁 ' : '📄 ') + it.name), h('span', { class: 'doc-path' }, path));
+  }) : [h('div', { class: 'muted small' }, empty)]));
+  const fail = err => list.replaceChildren(h('div', { class: 'small jr-dp-err' }, 'OneDrive nicht erreichbar: ' + errText(err)));
+  const norm = r => (r.value || []).map(x => x.remoteItem ? { ...x.remoteItem, name: x.name || x.remoteItem.name, webUrl: x.webUrl || x.remoteItem.webUrl } : x).filter(x => x.webUrl);
+  let timer;
+  q.addEventListener('input', () => {
+    clearTimeout(timer); const s = q.value.trim();
+    timer = setTimeout(async () => {
+      if (!s) return recent();
+      list.replaceChildren(h('div', { class: 'muted small' }, 'Suche …'));
+      try { show(norm(await graph(`/me/drive/root/search(q='${encodeURIComponent(s.replace(/'/g, "''"))}')?$top=30&$select=id,name,webUrl,file,folder,parentReference`, { scopes: DOC_SCOPES })), 'Nichts gefunden.'); } catch (err) { fail(err); }
+    }, 350);
+  });
+  const recent = async () => { try { show(norm(await graph('/me/drive/recent?$top=20', { scopes: DOC_SCOPES })), 'Keine zuletzt benutzten Dateien.'); } catch (err) { fail(err); } };
+  dlg.replaceChildren(h('div', { class: 'doc-box' },
+    h('div', { class: 'dlg-head' }, h('h2', {}, 'Dokument verknüpfen – ' + (e.subject || 'Termin')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Schließen', onclick: () => dlg.close() }, '×')),
+    q, list));
+  dlg.showModal(); q.focus(); recent();
+}
+async function addDoc(e, doc) {
+  if (docsOf(e).some(d => d.url === doc.url)) return status('Dieses Dokument ist schon verknüpft.');
+  const line = `<p>Dokument: <a href="${esc(doc.url)}">${esc(doc.name)}</a></p>`, done = [];
+  let inOutlook = false;
+  try { const r = await editEventBody(e, html => beforeBodyEnd(html, line)); inOutlook = r !== 'teilnehmer'; done.push(inOutlook ? 'im Outlook-Termin' : 'nicht in Outlook (Termin hat Teilnehmer)'); }
+  catch (err) { done.push('nicht in Outlook (' + errText(err) + ')'); }
+  setDocs(e, [...docsOf(e), { ...doc, ...(inOutlook ? {} : { notInOutlook: true }) }]);
+  const page = store.data.links[e.id];
+  if (page?.pageId) {
+    try { await graph(`/me/onenote/pages/${page.pageId}/content`, jsonBody('PATCH', [{ target: 'body', action: 'append', content: line }])); done.push('in der OneNote-Terminnotiz'); }
+    catch (err) { done.push('nicht in OneNote (' + errText(err) + ')'); }
+  }
+  docsCache.delete(e.id); renderSelection(); render();
+  status(`„${doc.name}“ verknüpft – ${done.join(', ')}.`);
+}
+async function removeDoc(e, doc) {
+  setDocs(e, docsOf(e).filter(d => d.url !== doc.url));
+  let note = '';
+  try {
+    const r = await editEventBody(e, html => {
+      const dom = new DOMParser().parseFromString(html, 'text/html');
+      dom.querySelectorAll('a[href]').forEach(a => { const b = a.closest('p,div,li') || a; if (a.getAttribute('href') === doc.url && /^\s*Dokument:/.test(b.textContent)) b.remove(); });
+      return /<html/i.test(html) ? '<html>' + dom.documentElement.innerHTML + '</html>' : dom.body.innerHTML;
+    });
+    if (r === 'ok') note = ' Auch aus dem Outlook-Termin entfernt.';
+  } catch (err) { note = ' In Outlook steht der Link noch (' + errText(err) + ').'; }
+  if (store.data.links[e.id]?.pageId) note += ' In der OneNote-Terminnotiz bitte von Hand löschen.';
+  docsCache.delete(e.id); renderSelection(); render();
+  status(`Verknüpfung mit „${doc.name}“ gelöst.` + note);
 }
 async function createPage(sectionId, html) {
   return graph(`/me/onenote/sections/${sectionId}/pages`, { method: 'POST', headers: { 'Content-Type': 'text/html' }, body: html });
@@ -1136,6 +1320,7 @@ function demo() {
 /* ---------- Rücksprung aus OneNote (…?eventId=… oder …?week=…) ---------- */
 window.mwActivate = async p => {
   try {
+    if (p.note) { if (!tb.loaded) await tbLoad(false); if (tb.index.items[p.note]) tbRead(p.note); else status('Die Notiz zur Aufgabe wurde nicht gefunden.', 'error'); }
     if (p.week) { state.anchor = parseDay(p.week); state.view = 'week'; navigate(); }
     if (p.eventId && state.account) {
       const e = await graph(`/me/events/${encodeURIComponent(p.eventId)}?$select=id,subject,start,end,isAllDay,location,categories,type,isOrganizer`);
@@ -1203,9 +1388,9 @@ async function init() {
   if ('serviceWorker' in navigator && !HOST && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
   loadWeather(); locate();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) locate(); });
-  const q = new URLSearchParams(location.search), deep = { eventId: q.get('eventId'), week: q.get('week') };
+  const q = new URLSearchParams(location.search), deep = { eventId: q.get('eventId'), week: q.get('week'), note: q.get('note') };
   tbShareTake(q);   // aus anderen Apps geteilter Text (Android „Teilen“) wird zur neuen Notiz
-  if ((deep.eventId || deep.week) && await handDeepLinkToWindow(deep)) return;
+  if ((deep.eventId || deep.week || deep.note) && await handDeepLinkToWindow(deep)) return;
   if (deep.week) { state.anchor = parseDay(deep.week); state.view = 'week'; }
   render();
   if (!C || !C.clientId || C.clientId.includes('HIER-')) return status('Zuerst in config.js die Client-ID eintragen.', 'error');
@@ -1213,8 +1398,8 @@ async function init() {
   msalApp = new msal.PublicClientApplication({ auth: { clientId: C.clientId, authority: 'https://login.microsoftonline.com/consumers', redirectUri: C.redirectUri }, cache: { cacheLocation: 'localStorage' } });
   if (MOBILE) { try { await msalApp.handleRedirectPromise(); } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); } }
   const cached = msalApp.getAllAccounts();
-  if (QUICK) { if (cached.length) { state.account = cached[0]; setSignedIn(true); tbQuickStart(); } else status('Bitte zuerst im Journal-Fenster mit Microsoft anmelden.', 'busy'); return; }
-  if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); tbSharePending(); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); }
+  if (QUICK) { $('quickBar').append($('status')); if (cached.length) { state.account = cached[0]; setSignedIn(true); tbQuickStart(); } else status('Bitte zuerst im Journal-Fenster mit Microsoft anmelden.', 'busy'); return; }
+  if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); tbSharePending(); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); if (deep.note) window.mwActivate({ note: deep.note }); }
   else status('Bitte mit Microsoft anmelden.', 'busy');
 }
 init();
