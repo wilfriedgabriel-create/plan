@@ -284,7 +284,7 @@ function tbFindByTitle(t) {
 }
 const tbTitleOf = m => m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind];
 const tbExcerpt = t => String(t || '').replace(tbLinkRe, '$1').replace(/\[ \]\s/g, '☐ ').replace(/\[>\]\s/g, '☑ ').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
-const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, ...(o.props ? { props: o.props } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o.src === 'eingang' ? { src: o.src } : {}), updated: o.updated });
+const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, ...(o.props ? { props: o.props } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o.src === 'eingang' ? { src: o.src } : {}), ...(o.images.some(i => i.dh) ? { dh: o.images.map(i => i.dh || '') } : {}), updated: o.updated });
 // Verborgene Einträge und Notizen (hidden) erscheinen nur, wenn „Verborgene zeigen“ an ist; im Netz nie. Links finden sie trotzdem (tbAll).
 const tbAll = () => Object.values(tb.index.items).filter(m => !m.deleted);
 const tbLive = () => tb.showHidden ? tbAll() : tbAll().filter(m => !m.hidden);
@@ -1359,14 +1359,33 @@ function tbEdit(o, opts = {}) {
     if (!files.length) return;
     say(files.length === 1 ? 'Bild wird vorbereitet …' : `${files.length} Bilder werden vorbereitet …`);
     const errs = [];
-    if (!page) photoPlace(files, cam);   // Ort (und Wetter zur Aufnahmezeit) aus dem Bild, parallel zum Verkleinern
+    // Doppelte Bilder (Fingerabdruck des Vorschaubilds) nicht noch einmal einfügen: weder aus diesem Eintrag noch aus einem anderen
+    const prep = [], here = [], elsewhere = [];
     for (const f of files) {
       try {
-        const big = await tbResize(f, 2000, 0.85), small = await tbResize(f, 480, 0.8);
-        ed.imgs.push({ id: tbId('b'), w: big.w, h: big.h, fresh: true, full: big.blob, thumb: small.blob, url: URL.createObjectURL(small.blob) });
+        const small = await tbResize(f, 480, 0.8), dh = await tbHashBlob(small.blob);
+        if (dh && [...ed.imgs, ...prep].some(i => i.dh && tbHashDist(i.dh, dh) <= TB_DUP)) { here.push(f); continue; }
+        const m = dh && tbFindDup(dh, o && o.id);
+        if (m) { elsewhere.push({ f, m, dh }); continue; }
+        prep.push({ f, small, dh });
       } catch (e) { errs.push(errText(e)); }
     }
-    renderStrip(); tbDirty(); say(errs.join(' '), errs.length ? 'error' : '');
+    if (!page && prep.length) photoPlace(prep.map(p => p.f), cam);   // Ort (und Wetter zur Aufnahmezeit) aus dem Bild, parallel zum Verkleinern
+    for (const p of prep) {
+      try {
+        const big = await tbResize(p.f, 2000, 0.85);
+        ed.imgs.push({ id: tbId('b'), w: big.w, h: big.h, ...(p.dh ? { dh: p.dh } : {}), fresh: true, full: big.blob, thumb: p.small.blob, url: URL.createObjectURL(p.small.blob) });
+      } catch (e) { errs.push(errText(e)); }
+    }
+    const notes = [];
+    if (here.length) notes.push(here.length === 1 ? 'Das Bild ist schon in diesem Eintrag.' : `${here.length} Bilder sind schon in diesem Eintrag.`);
+    if (elsewhere.length) {
+      const days = [...new Set(elsewhere.map(x => tbShortDate(x.m.date)))].join(', ');
+      notes.push((elsewhere.length === 1 ? 'Das Bild ist schon im Tagebuch' : `${elsewhere.length} Bilder sind schon im Tagebuch`) + ` (Eintrag vom ${days}) – nicht noch einmal eingefügt.`);
+      // Doppeltes Bild mit Ort: dem vorhandenen Eintrag den Ort geben, wenn er noch keinen hat
+      (async () => { let n = 0; for (const x of elsewhere) if (await tbDupPlace(x.m.id, x.f, x.dh).catch(() => false)) n++; if (n) status(n === 1 ? 'Beim vorhandenen Eintrag jetzt das Bild mit Ort, dazu Ort und Wetter.' : `Bei ${n} vorhandenen Einträgen jetzt die Bilder mit Ort, dazu Ort und Wetter.`); })();
+    }
+    renderStrip(); if (prep.length) tbDirty(); say([...errs, ...notes].join(' '), errs.length ? 'error' : '');
   };
   // Ort eines Bildes: GPS aus EXIF (Ortsseite im Umkreis, sonst Ortsname); ohne GPS bei frischen Fotos der aktuelle Standort.
   // Bei neuen Einträgen ersetzt er den automatisch ermittelten Standort, bei vorhandenen nur, wenn noch kein Ort gesetzt ist.
@@ -1467,7 +1486,7 @@ async function tbSave(say) {
   const obj = {
     v: 1, ...(o || {}), id: o ? o.id : tbId(page ? 'p' : f.kind === 'notiz' ? 'n' : 'e'), kind: f.kind, date: f.date, time: page ? '' : f.time, title, text,
     props: page ? tbCleanProps(f.props) : undefined,
-    event: ed.event || null, task: ed.task || null, tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h })),
+    event: ed.event || null, task: ed.task || null, tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h, ...(i.dh ? { dh: i.dh } : {}) })),
     weather: page ? null : !o && f.date !== dayKey(new Date()) && !ed.wxKeep ? null : ed.weather, created: o ? o.created : now, updated: now
   };
   const btn = $('jrDlg').querySelector('.jr-save'); btn.disabled = true;

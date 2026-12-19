@@ -488,7 +488,7 @@ async function tbInboxRun() {
   if (!tb.loaded) await tbLoad(false);
   if (!tb.loaded) return;
   status(list.length === 1 ? 'Ein Bild aus dem Eingangsordner wird übernommen …' : `${list.length} Bilder aus dem Eingangsordner werden übernommen …`);
-  const done = async (names, bad) => { if (names.length) await tbInboxApi('/fertig' + (bad ? '?fehler=1' : ''), { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: names.join('\n') }); };
+  const done = async (names, ziel) => { if (names.length) await tbInboxApi('/fertig' + (ziel ? '?ziel=' + ziel : ''), { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: names.join('\n') }); };
   // Dateien holen, Aufnahmezeit und Ort lesen (ohne EXIF-Datum: Änderungszeit der Datei)
   const pics = [], bad = [];
   for (const it of list) {
@@ -496,22 +496,34 @@ async function tbInboxRun() {
       const x = await tbInboxApi('/datei?name=' + encodeURIComponent(it.name)); if (!x.ok) continue;   // wird evtl. noch kopiert
       const file = new File([await x.blob()], it.name, { type: /\.png$/i.test(it.name) ? 'image/png' : /\.webp$/i.test(it.name) ? 'image/webp' : 'image/jpeg', lastModified: it.mtime });
       const ex = await tbExif(file), m = new Date(it.mtime);
-      pics.push({ name: it.name, file, day: ex && ex.date ? ex.date.day : dayKey(m), time: ex && ex.date ? ex.date.time : hhmm(m), gps: ex && ex.gps });
+      const small = await tbResize(file, 480, 0.8);
+      pics.push({ name: it.name, file, small, dh: await tbHashBlob(small.blob), day: ex && ex.date ? ex.date.day : dayKey(m), time: ex && ex.date ? ex.date.time : hhmm(m), gps: ex && ex.gps, ex });
     } catch { bad.push(it.name); }
   }
+  // Doppelte: im selben Schwung das Bild mit Ort behalten; schon im Tagebuch → nicht noch einmal,
+  // aber dem vorhandenen Eintrag den Ort geben, wenn er keinen hat. Die Dateien kommen nach „doppelt“.
+  const dup = [], kept = [];
+  let nPlace = 0, dupHere = 0;
+  for (const p of [...pics].sort((a, b) => (b.gps ? 1 : 0) - (a.gps ? 1 : 0))) {
+    if (p.dh && kept.some(k => k.dh && tbHashDist(k.dh, p.dh) <= TB_DUP)) { dup.push(p.name); dupHere++; continue; }
+    const m = p.dh && tbFindDup(p.dh);
+    if (m) { dup.push(p.name); if (await tbDupPlace(m.id, p.file, p.dh).catch(() => false)) nPlace++; continue; }
+    kept.push(p);
+  }
+  await done(dup, 'doppelt');
   const days = new Map();
-  for (const p of pics.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time))) { if (!days.has(p.day)) days.set(p.day, []); days.get(p.day).push(p); }
+  for (const p of kept.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time))) { if (!days.has(p.day)) days.set(p.day, []); days.get(p.day).push(p); }
   let nNew = 0, nAdd = 0, nImg = 0;
   for (const [day, group] of days) {
     const imgs = [], used = [];
     for (const p of group) {
       try {
-        const big = await tbResize(p.file, 2000, 0.85), small = await tbResize(p.file, 480, 0.8), id = tbId('b');
+        const big = await tbResize(p.file, 2000, 0.85), small = p.small, id = tbId('b');
         await tbStore.saveImg(id + '.jpg', big.blob);
         await tbStore.saveImg(id + '-k.jpg', small.blob);
         tbDb.set(tbKey('img:' + id + '.jpg'), big.blob); tbDb.set(tbKey('img:' + id + '-k.jpg'), small.blob);
         tb.urls.set(id + '-k.jpg', Promise.resolve(URL.createObjectURL(small.blob)));
-        imgs.push({ id, w: big.w, h: big.h }); used.push(p.name);
+        imgs.push({ id, w: big.w, h: big.h, ...(p.dh ? { dh: p.dh } : {}) }); used.push(p.name);
       } catch (e) {
         if (tbOffline(e)) throw new Error('keine Verbindung – die Bilder bleiben im Ordner und werden später übernommen.');
         bad.push(p.name);
@@ -543,10 +555,79 @@ async function tbInboxRun() {
     await done(used);
     nImg += used.length;
   }
-  await done(bad, true);
+  await done(bad, 'fehler');
   tbRefreshViews();
   const parts = [];
   if (nImg) parts.push((nImg === 1 ? '1 Bild' : nImg + ' Bilder') + ' aus dem Eingangsordner übernommen' + (nNew ? ` – ${nNew === 1 ? 'ein neuer Eintrag' : nNew + ' neue Einträge'}` : '') + (nAdd ? `${nNew ? ',' : ' –'} ${nAdd === 1 ? 'ein Eintrag ergänzt' : nAdd + ' Einträge ergänzt'}` : '') + '.');
+  if (dup.length) parts.push(`${dup.length === 1 ? 'Ein Bild war' : dup.length + ' Bilder waren'} doppelt` + (dupHere < dup.length ? ' oder schon im Tagebuch' : '') + ' (Ordner „doppelt“)' + (nPlace ? ` – bei ${nPlace === 1 ? 'einem Eintrag' : nPlace + ' Einträgen'} jetzt das Bild mit Ort und Wetter.` : '.'));
   if (bad.length) parts.push(`${bad.length === 1 ? 'Ein Bild war' : bad.length + ' Bilder waren'} nicht lesbar (Ordner „nicht lesbar“).`);
   if (parts.length) status(parts.join(' '), bad.length ? 'error' : 'info');
+}
+
+/* ---------- Doppelte Bilder ----------
+   Fingerabdruck: 16×16-Differenz-Hash des Vorschaubilds (480 px), als 64 Hex-Zeichen in images[].dh und im Verzeichnis (dh).
+   Gleich berechnet wie in desktop/bild_doppelte.py: Grauwert (299 R + 587 G + 114 B) / 1000, 17 × 16 Felder als Mittelwerte,
+   Bit = Feld heller als sein rechter Nachbar. Doppelt bei höchstens TB_DUP abweichenden Bits (Serienbilder liegen deutlich darüber). */
+const TB_DUP = 10;
+async function tbHashBlob(blob) {
+  try {
+    const bmp = await createImageBitmap(blob), w = bmp.width, hh = bmp.height;
+    const c = document.createElement('canvas'); c.width = w; c.height = hh;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0); bmp.close && bmp.close();
+    const px = g.getImageData(0, 0, w, hh).data;
+    const cells = (n, size) => { const a = new Int16Array(size); for (let i = 0; i < n; i++) for (let x = Math.floor(i * size / n), e = i === n - 1 ? size : Math.floor((i + 1) * size / n); x < e; x++) a[x] = i; return a; };
+    const col = cells(17, w), row = cells(16, hh), sum = new Float64Array(16 * 17), cnt = new Float64Array(16 * 17);
+    for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4, k = row[y] * 17 + col[x];
+      sum[k] += (px[p] * 299 + px[p + 1] * 587 + px[p + 2] * 114) / 1000; cnt[k]++;
+    }
+    let hex = '', nib = 0, nb = 0;
+    for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) {
+      const a = sum[j * 17 + i] / cnt[j * 17 + i], b = sum[j * 17 + i + 1] / cnt[j * 17 + i + 1];
+      nib = nib << 1 | (a > b ? 1 : 0);
+      if (++nb === 4) { hex += nib.toString(16); nib = 0; nb = 0; }
+    }
+    return hex;
+  } catch { return ''; }
+}
+const tbHashWords = new Map();
+function tbHashW(hex) { let w = tbHashWords.get(hex); if (!w) { w = new Uint32Array(8); for (let i = 0; i < 8; i++) w[i] = parseInt(hex.slice(i * 8, i * 8 + 8), 16); tbHashWords.set(hex, w); } return w; }
+function tbHashDist(a, b) {
+  if (!a || !b || a.length !== 64 || b.length !== 64) return 999;
+  const x = tbHashW(a), y = tbHashW(b), pc = v => { v -= (v >>> 1) & 0x55555555; v = (v & 0x33333333) + ((v >>> 2) & 0x33333333); return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24; };
+  let n = 0, bx = 0, by = 0;
+  for (let i = 0; i < 8; i++) { n += pc(x[i] ^ y[i]); bx += pc(x[i]); by += pc(y[i]); }
+  return bx < 8 || by < 8 ? 999 : n;   // fast einfarbige Bilder haben keinen brauchbaren Fingerabdruck
+}
+function tbFindDup(dh, exceptId) {   // Eintrag (Verzeichnis), der schon ein gleiches Bild hat
+  for (const m of Object.values(tb.index.items)) {
+    if (m.deleted || m.id === exceptId || !m.dh) continue;
+    if (m.dh.some(x => tbHashDist(x, dh) <= TB_DUP)) return m;
+  }
+  return null;
+}
+// Doppeltes Bild mit Ort, vorhandener Eintrag ohne Ort: das Bild mit Ort nehmen – es ersetzt das vorhandene (gleiche Kennung),
+// und der Eintrag bekommt Ort und Wetter zur Aufnahmezeit.
+async function tbDupPlace(id, file, dh) {
+  const m = tb.index.items[id]; if (!m || (m.weather && m.weather.place) || tbIsPage(m)) return false;
+  const ex = await tbExif(file); if (!ex || !ex.gps) return false;
+  const o = await tbGetObj(id); if (o.weather && o.weather.place) return false;
+  const geo = ex.gps, ort = tbPlaceFor(geo);
+  const place = ort ? ort.title : (await tbPlaceNameOnce(geo.lat, geo.lon)) || geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3);
+  const w = await tbWeatherAt(o.date, (ex.date && ex.date.day === o.date ? ex.date.time : o.time) || '12:00', geo.lat, geo.lon);
+  const images = o.images.map(i => ({ ...i })), old = dh && images.find(i => i.dh && tbHashDist(i.dh, dh) <= TB_DUP);
+  if (old) {
+    const big = await tbResize(file, 2000, 0.85), small = await tbResize(file, 480, 0.8);
+    await tbStore.saveImg(old.id + '.jpg', big.blob);
+    await tbStore.saveImg(old.id + '-k.jpg', small.blob);
+    if (!state.demo) { tbDb.set(tbKey('img:' + old.id + '.jpg'), big.blob); tbDb.set(tbKey('img:' + old.id + '-k.jpg'), small.blob); }
+    tb.urls.set(old.id + '-k.jpg', Promise.resolve(URL.createObjectURL(small.blob))); tb.urls.delete(old.id + '.jpg');
+    Object.assign(old, { w: big.w, h: big.h, dh: (await tbHashBlob(small.blob)) || dh });
+  }
+  const obj = { ...o, images, weather: { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon, src: 'bild' }, updated: new Date().toISOString() };
+  await tbStore.saveObj(obj);
+  tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj);
+  await tbPushIndex([tbMeta(obj)]);
+  tbRefreshViews();
+  return true;
 }
