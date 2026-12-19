@@ -356,6 +356,34 @@ function tbTiff(v, t) {
   } catch { }
   return out;
 }
+/* Aufnahmezeit ohne EXIF (WhatsApp, Signal, Telegram, Bildschirmfotos entfernen es): aus dem Dateinamen,
+   sonst aus dem Änderungsdatum der Datei – aber nicht, wenn das nur der Augenblick des Teilens ist.
+   Ergebnis { day, time, how: 'bild' | 'name' | 'datei' } oder null; time kann '' sein (WhatsApp kennt nur den Tag). */
+function tbNameDate(name) {
+  const base = String(name || '').replace(/^.*[\\/]/, '');
+  const ok = (y, mo, d, hh = 0, mi = 0) => {
+    const t = new Date(+y, +mo - 1, +d, +hh, +mi);
+    return +y >= 1990 && t.getMonth() === +mo - 1 && t.getDate() === +d && +hh < 24 && +mi < 60 && t - Date.now() < 864e5;
+  };
+  const pad = s => String(s).padStart(2, '0');
+  let m = base.match(/(?:^|[^a-z\d])(?:IMG|VID|PTT|AUD|STK|DOC)-(\d{4})(\d\d)(\d\d)-WA\d+/i);   // WhatsApp: nur der Tag
+  if (m && ok(m[1], m[2], m[3])) return { day: `${m[1]}-${m[2]}-${m[3]}`, time: '', how: 'name' };
+  // IMG_20261215_140322, PXL_20261215_140322123, Screenshot_2026-12-15-14-03-22, photo_2026-12-15_14-03-22, signal-2026-12-15-140322
+  m = base.match(/(?:^|\D)((?:19|20)\d\d)[-_.]?(\d\d)[-_.]?(\d\d)[-_ T.]{0,2}(\d\d)[-_.:h]?(\d\d)/);
+  if (m && ok(m[1], m[2], m[3], m[4], m[5])) return { day: `${m[1]}-${m[2]}-${m[3]}`, time: `${m[4]}:${m[5]}`, how: 'name' };
+  m = base.match(/(?:^|\D)(1[3-9]\d{11})(?!\d)/);   // Zeitstempel in Millisekunden
+  if (m) { const t = new Date(+m[1]); if (t - Date.now() < 864e5) return { day: dayKey(t), time: hhmm(t), how: 'name' }; }
+  m = base.match(/(?:^|\D)((?:19|20)\d\d)[-_.]?(\d\d)[-_.]?(\d\d)(?!\d)/);
+  if (m && ok(m[1], m[2], m[3])) return { day: `${m[1]}-${m[2]}-${m[3]}`, time: '', how: 'name' };
+  return null;
+}
+function tbPhotoDate(file, ex) {
+  if (ex && ex.date) return { ...ex.date, how: 'bild' };
+  const n = tbNameDate(file && file.name), lm = file && file.lastModified;
+  const md = lm && Date.now() - lm > 15 * 6e4 ? new Date(lm) : null;   // jünger als 15 Minuten: Zeitpunkt des Teilens/Kopierens
+  if (n) return !n.time && md && dayKey(md) === n.day ? { ...n, time: hhmm(md) } : n;
+  return md ? { day: dayKey(md), time: hhmm(md), how: 'datei' } : null;
+}
 async function tbWeatherAt(day, time, lat, lon) {   // Wetter zur Stunde der Aufnahme (Open-Meteo; ältere Tage aus dem Archiv)
   const old = (Date.now() - parseDay(day)) / 864e5 > 7;
   const base = old ? 'https://archive-api.open-meteo.com/v1/archive' : 'https://api.open-meteo.com/v1/forecast';
@@ -374,8 +402,10 @@ async function tbSharePhotos(data) {
   tbShowDlg();
   if (!tb.loaded) await tbLoad(true);
   const infos = await Promise.all(data.files.map(async f => ({ f, ex: await tbExif(f) })));
-  const dated = infos.find(x => x.ex && x.ex.date), gpsI = infos.find(x => x.ex && x.ex.gps);
-  const day = dated ? dated.ex.date.day : '', time = dated ? dated.ex.date.time : '';
+  // Aufnahmezeit: zuerst EXIF, dann Dateiname, dann Dateidatum – jeweils das erste Bild, das eines hat
+  const whens = infos.map(x => tbPhotoDate(x.f, x.ex)), rank = { bild: 0, name: 1, datei: 2 };
+  const dated = whens.filter(Boolean).sort((a, b) => rank[a.how] - rank[b.how])[0] || null, gpsI = infos.find(x => x.ex && x.ex.gps);
+  let day = dated ? dated.day : '', time = dated ? dated.time : '';
   let geo = gpsI ? gpsI.ex.gps : null;
   const ort = tbPlaceFor(geo);
   const placeEl = h('span', {}, geo ? (ort ? '📍 ' + ort.title : '📍 …') : '');
@@ -402,34 +432,45 @@ async function tbSharePhotos(data) {
       const w = day ? await tbWeatherAt(day, time, geo.lat, geo.lon) : null;
       wx = { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon };
     }
-    tbEdit(null, { kind: 'eintrag', date: day || undefined, time: day ? time : undefined, weather: wx, files: data.files, text: [data.text, data.url].filter(Boolean).join('\n') });
+    tbEdit(null, { kind: 'eintrag', date: day || undefined, time: day ? time || '' : undefined, weather: wx, files: data.files, text: [data.text, data.url].filter(Boolean).join('\n') });
   };
   const add = async id => {
     try { const o = await tbGetObj(id); tbEdit(o, { files: data.files }); }
     catch (e) { status('Der Eintrag konnte nicht geladen werden: ' + errText(e), 'error'); }
   };
   // Vorschläge: Einträge vom Aufnahmetag (± 1 Tag), sonst die neuesten; dazu Suche
-  const near = day ? tbEntries().filter(m => Math.abs(parseDay(m.date) - parseDay(day)) <= 864e5 * 1.01).sort((a, b) => Math.abs(parseDay(a.date) - parseDay(day)) - Math.abs(parseDay(b.date) - parseDay(day)) || (b.time || '').localeCompare(a.time || '')) : [];
-  const recent = tbEntries().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).filter(m => !near.includes(m)).slice(0, 6);
+  const nearOf = day => day ? tbEntries().filter(m => Math.abs(parseDay(m.date) - parseDay(day)) <= 864e5 * 1.01).sort((a, b) => Math.abs(parseDay(a.date) - parseDay(day)) - Math.abs(parseDay(b.date) - parseDay(day)) || (b.time || '').localeCompare(a.time || '')) : [];
+  const latest = tbEntries().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
   const row = m => h('button', { type: 'button', class: 'jr-ref', onclick: () => add(m.id) },
     m.thumbs && m.thumbs[0] ? h('img', { 'data-img': m.thumbs[0] + '-k.jpg', alt: '' }) : null,
     h('span', { class: 'jr-kind ' + m.kind }, TB_KIND[m.kind]), h('span', { class: 'jr-ref-title' }, tbTitleOf(m) || 'Bild'), h('span', { class: 'muted small' }, tbShortDate(m.date) + (m.time ? ' ' + m.time : '')));
   const listHost = h('div', {});
   const paintList = q => {
     q = tbNorm(q);
+    const near = nearOf(day), recent = latest.filter(m => !near.includes(m)).slice(0, 6);
     const hits = q ? tbEntries().filter(m => [m.title, m.excerpt, ...(m.tags || [])].join(' ').toLowerCase().includes(q)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 12) : null;
     listHost.replaceChildren(...(hits ? (hits.length ? hits.map(row) : [h('span', { class: 'muted small' }, 'Nichts gefunden.')])
       : [near.length ? h('div', { class: 'jr-year-h' }, 'Am Aufnahmetag') : null, ...near.slice(0, 8).map(row), h('div', { class: 'jr-year-h' }, 'Zuletzt'), ...recent.map(row)]));
     tbFillImages(listHost);
   };
   paintList('');
-  const newBtn = h('button', { type: 'button', class: 'primary' }, day ? `Neuer Eintrag am ${tbShortDate(day)}` : 'Neuer Eintrag');
+  const newBtn = h('button', { type: 'button', class: 'primary' });
+  const btnText = () => { newBtn.textContent = day ? `Neuer Eintrag am ${tbShortDate(day)}` : 'Neuer Eintrag'; };
+  btnText();
+  // Aufnahmezeit sichtbar und änderbar – ohne EXIF (WhatsApp & Co.) ist sie nur geschätzt
+  const HOW = { bild: 'aus dem Bild', name: 'aus dem Dateinamen', datei: 'Dateidatum – bitte prüfen' };
+  const howEl = h('span', { class: 'muted small' }, dated ? '(' + HOW[dated.how] + ')' : 'Ohne Aufnahmedatum – bitte wählen');
+  const dayIn = h('input', { type: 'date', value: day, 'aria-label': 'Aufnahmetag' });
+  const timeIn = h('input', { type: 'time', value: time, 'aria-label': 'Aufnahmezeit' });
+  const setWhen = () => { day = dayIn.value; time = day ? timeIn.value : ''; howEl.textContent = day ? '(geändert)' : 'Ohne Aufnahmedatum'; btnText(); paintList(''); };
+  dayIn.onchange = setWhen; timeIn.onchange = setWhen;
   newBtn.onclick = () => neu(newBtn);
   d.replaceChildren(h('div', { class: 'jr-read jr-share' },
     h('div', { class: 'jr-read-head' }, h('h2', { class: 'jr-read-title' }, data.pc ? (n === 1 ? 'Bild vom PC' : `${n} Bilder vom PC`) : n === 1 ? 'Geteiltes Bild' : `${n} geteilte Bilder`), h('span', { class: 'spacer' }),
       h('button', { class: 'icon-btn', 'aria-label': 'Schließen', onclick: tbLeaveDlg }, '×')),
     h('div', { class: 'jr-share-pics' }, urls.map(u => h('img', { src: u, alt: '' }))),
-    h('p', { class: 'jr-meta' }, day ? h('span', {}, 'Aufgenommen ' + tbLongDate(day) + (time ? ', ' + time + ' Uhr' : '')) : h('span', {}, 'Ohne Aufnahmedatum'), placeEl),
+    h('p', { class: 'jr-meta jr-share-when' }, h('span', {}, 'Aufgenommen'), dayIn, timeIn, howEl),
+    h('p', { class: 'jr-meta' }, placeEl),
     pickHost,
     h('div', { class: 'dlg-actions' }, newBtn),
     h('section', { class: 'jr-refs' }, h('h4', {}, what + ' zu einem Eintrag hinzufügen'),
@@ -495,9 +536,9 @@ async function tbInboxRun() {
     try {
       const x = await tbInboxApi('/datei?name=' + encodeURIComponent(it.name)); if (!x.ok) continue;   // wird evtl. noch kopiert
       const file = new File([await x.blob()], it.name, { type: /\.png$/i.test(it.name) ? 'image/png' : /\.webp$/i.test(it.name) ? 'image/webp' : 'image/jpeg', lastModified: it.mtime });
-      const ex = await tbExif(file), m = new Date(it.mtime);
+      const ex = await tbExif(file), m = new Date(it.mtime), w = tbNameDate(it.name);   // ohne EXIF: Dateiname, sonst Änderungszeit
       const small = await tbResize(file, 480, 0.8);
-      pics.push({ name: it.name, file, small, dh: await tbHashBlob(small.blob), day: ex && ex.date ? ex.date.day : dayKey(m), time: ex && ex.date ? ex.date.time : hhmm(m), gps: ex && ex.gps, ex });
+      pics.push({ name: it.name, file, small, dh: await tbHashBlob(small.blob), day: ex && ex.date ? ex.date.day : w ? w.day : dayKey(m), time: ex && ex.date ? ex.date.time : w ? w.time || (w.day === dayKey(m) ? hhmm(m) : '') : hhmm(m), gps: ex && ex.gps, ex });
     } catch { bad.push(it.name); }
   }
   // Doppelte: im selben Schwung das Bild mit Ort behalten; schon im Tagebuch → nicht noch einmal,

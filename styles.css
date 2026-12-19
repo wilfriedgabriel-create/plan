@@ -708,6 +708,8 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 .jr-share-pics img{height:110px;border-radius:8px;flex:none}
 .jr-share .dlg-actions{justify-content:flex-start;margin:6px 0 4px}
 .jr-share-q{width:100%;margin:2px 0 6px}
+.jr-share-when{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.jr-share-when input{font:inherit;padding:2px 4px}
 @media (max-width:980px){.jr-pages{flex-basis:100%;padding:8px 10px!important}}
 @media (prefers-color-scheme:dark){.jr-kind.person{color:#7fc4bf}.jr-kind.ort{color:#9cc487}.jr-kind.projekt{color:#b9a0e0}.jr-pstatus.fertig{color:#9cc487}}
 

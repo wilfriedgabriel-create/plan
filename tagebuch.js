@@ -1393,14 +1393,14 @@ function tbEdit(o, opts = {}) {
   const photoPlace1 = async (files, cam) => {
     if (ed.wxKeep || (ed.weather && o && ed.weather.place)) return;   // Ort schon aus einem Bild (auch beim Teilen) oder vorhandener Eintrag mit Ort
     let geo = null, when = null;
-    for (const f of files) { const ex = await tbExif(f); if (ex && ex.gps && !geo) geo = ex.gps; if (ex && ex.date && !when) when = ex.date; if (geo && when) break; }
+    for (const f of files) { const ex = await tbExif(f); if (ex && ex.gps && !geo) geo = ex.gps; if (!when) { const w = tbPhotoDate(f, ex); if (w && w.how !== 'datei') when = w; } if (geo && when) break; }
     let wx = null;
     if (geo) {
       const ort = tbPlaceFor(geo), place = ort ? ort.title : (await placeName(geo.lat, geo.lon)) || geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3);
       const w = when ? await tbWeatherAt(when.day, when.time, geo.lat, geo.lon) : null;
       wx = { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon };
     } else {
-      const fresh = cam || (when && Math.abs(Date.now() - parseDay(when.day) - (+when.time.slice(0, 2) * 60 + +when.time.slice(3, 5)) * 6e4) < 6 * 36e5);
+      const fresh = cam || (when && when.time && Math.abs(Date.now() - parseDay(when.day) - (+when.time.slice(0, 2) * 60 + +when.time.slice(3, 5)) * 6e4) < 6 * 36e5);
       if (!fresh) { if (tb.ed === ed) { say('Im Bild ist kein Ort gespeichert (Android entfernt ihn oft) – bitte den Ort wählen.'); openPlace(); } return; }
       wx = await tbWeatherNow();
       if (wx) { const ort = tbPlaceFor({ lat: wx.lat, lon: wx.lon }); if (ort) wx.place = ort.title; }
