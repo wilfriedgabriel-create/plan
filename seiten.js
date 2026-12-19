@@ -384,7 +384,7 @@ async function tbSharePhotos(data) {
   // Ohne Ort im Bild (Android entfernt ihn beim Teilen meist): gleich hier wählen lassen
   const pickHost = h('div', {});
   const showPick = () => pickHost.replaceChildren(
-    h('p', { class: 'muted small' }, 'Im Bild ist kein Ort gespeichert – Android entfernt ihn beim Teilen meist. Wo wurde es aufgenommen?'),
+    h('p', { class: 'muted small' }, data.pc ? 'Im Bild ist kein Ort gespeichert. Wo wurde es aufgenommen?' : 'Im Bild ist kein Ort gespeichert – Android entfernt ihn beim Teilen meist. Wo wurde es aufgenommen?'),
     tbPlacePicker((lat, lon, name) => {
       geo = { lat: +(+lat).toFixed(4), lon: +(+lon).toFixed(4) }; place = name || '';
       placeEl.textContent = '📍 ' + (place || geo.lat + ', ' + geo.lon);
@@ -426,7 +426,7 @@ async function tbSharePhotos(data) {
   const newBtn = h('button', { type: 'button', class: 'primary' }, day ? `Neuer Eintrag am ${tbShortDate(day)}` : 'Neuer Eintrag');
   newBtn.onclick = () => neu(newBtn);
   d.replaceChildren(h('div', { class: 'jr-read jr-share' },
-    h('div', { class: 'jr-read-head' }, h('h2', { class: 'jr-read-title' }, n === 1 ? 'Geteiltes Bild' : `${n} geteilte Bilder`), h('span', { class: 'spacer' }),
+    h('div', { class: 'jr-read-head' }, h('h2', { class: 'jr-read-title' }, data.pc ? (n === 1 ? 'Bild vom PC' : `${n} Bilder vom PC`) : n === 1 ? 'Geteiltes Bild' : `${n} geteilte Bilder`), h('span', { class: 'spacer' }),
       h('button', { class: 'icon-btn', 'aria-label': 'Schließen', onclick: tbLeaveDlg }, '×')),
     h('div', { class: 'jr-share-pics' }, urls.map(u => h('img', { src: u, alt: '' }))),
     h('p', { class: 'jr-meta' }, day ? h('span', {}, 'Aufgenommen ' + tbLongDate(day) + (time ? ', ' + time + ' Uhr' : '')) : h('span', {}, 'Ohne Aufnahmedatum'), placeEl),
@@ -435,4 +435,118 @@ async function tbSharePhotos(data) {
     h('section', { class: 'jr-refs' }, h('h4', {}, what + ' zu einem Eintrag hinzufügen'),
       h('input', { type: 'search', class: 'jr-share-q', placeholder: 'Eintrag suchen …', 'aria-label': 'Eintrag suchen', oninput: e => paintList(e.target.value) }),
       listHost)));
+}
+
+/* ---------- Bilder vom PC (Desktop und Browser): Knopf „🖼 Bilder“ und Ziehen auf das Tagebuch ----------
+   Am PC haben die Originale (z. B. aus der OneDrive-Kamerasicherung) noch GPS und Aufnahmezeit – derselbe Dialog wie beim Teilen. */
+const tbIsImg = f => /^image\/(jpeg|png|webp)$/.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name);
+function tbPickPhotos() {
+  if (!state.account && !state.demo) return status('Bitte zuerst mit Microsoft anmelden oder „Demo“ wählen.', 'error');
+  const inp = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, class: 'hidden' });
+  inp.onchange = () => { const files = [...inp.files].filter(tbIsImg); inp.remove(); if (files.length) tbSharePhotos({ files, title: '', text: '', url: '', pc: true }); };
+  document.body.append(inp); inp.click();
+}
+function tbBindPhotoDrop() {
+  const view = $('journal'); if (!view) return;
+  const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  let depth = 0;
+  const off = () => { depth = 0; view.classList.remove('jr-dropping'); };
+  view.addEventListener('dragenter', e => { if (!hasFiles(e) || $('jrDlg').open) return; e.preventDefault(); depth++; view.classList.add('jr-dropping'); });
+  view.addEventListener('dragleave', () => { if (depth && --depth === 0) off(); });
+  view.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+  view.addEventListener('drop', e => {
+    if (!hasFiles(e)) return; e.preventDefault(); off();
+    if ($('jrDlg').open) return;
+    const files = [...e.dataTransfer.files].filter(tbIsImg);
+    if (!files.length) return status('Nur JPEG-, PNG- und WebP-Bilder lassen sich übernehmen.', 'error');
+    if (!state.account && !state.demo) return status('Bitte zuerst mit Microsoft anmelden oder „Demo“ wählen.', 'error');
+    tbSharePhotos({ files, title: '', text: '', url: '', pc: true });
+  });
+  // Neben das Tagebuch fallen gelassene Dateien nicht im Fenster öffnen
+  window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
+}
+
+/* ---------- Eingangsordner (nur Desktop-Programm): Bilder\Journal-Eingang ----------
+   MeineWoche.cs beobachtet den Ordner und ruft mwEingang() auf; zusätzlich beim Start und nach der Anmeldung.
+   Bilder eines Aufnahmetags werden ein Eintrag (Zeit des ersten Bildes, Ort/Wetter aus dem ersten Bild mit GPS);
+   gibt es für den Tag schon einen Eintrag aus dem Eingang, kommen sie dazu. Danach landen die Dateien in „übernommen“. */
+const tbInbox = { run: null, again: false };
+window.mwEingang = () => tbInboxCheck();
+const tbInboxApi = (path, opts = {}) => fetch('/api/eingang' + path, { cache: 'no-store', ...opts, headers: { 'X-MeineWoche': '1', ...(opts.headers || {}) } });
+function tbInboxCheck() {
+  if (!HOST || QUICK || !store.remote || state.demo || !state.account) return;
+  if (tbInbox.run) { tbInbox.again = true; return; }
+  tbInbox.run = tbInboxRun().catch(e => status('Eingangsordner: ' + errText(e), 'error')).finally(() => {
+    tbInbox.run = null; if (tbInbox.again) { tbInbox.again = false; setTimeout(tbInboxCheck, 1000); }
+  });
+}
+async function tbInboxRun() {
+  const r = await tbInboxApi(''); if (!r.ok) return;
+  const list = (await r.json()).dateien || [];
+  if (!list.length || !tbOnline()) return;
+  if (!tb.loaded) await tbLoad(false);
+  if (!tb.loaded) return;
+  status(list.length === 1 ? 'Ein Bild aus dem Eingangsordner wird übernommen …' : `${list.length} Bilder aus dem Eingangsordner werden übernommen …`);
+  const done = async (names, bad) => { if (names.length) await tbInboxApi('/fertig' + (bad ? '?fehler=1' : ''), { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: names.join('\n') }); };
+  // Dateien holen, Aufnahmezeit und Ort lesen (ohne EXIF-Datum: Änderungszeit der Datei)
+  const pics = [], bad = [];
+  for (const it of list) {
+    try {
+      const x = await tbInboxApi('/datei?name=' + encodeURIComponent(it.name)); if (!x.ok) continue;   // wird evtl. noch kopiert
+      const file = new File([await x.blob()], it.name, { type: /\.png$/i.test(it.name) ? 'image/png' : /\.webp$/i.test(it.name) ? 'image/webp' : 'image/jpeg', lastModified: it.mtime });
+      const ex = await tbExif(file), m = new Date(it.mtime);
+      pics.push({ name: it.name, file, day: ex && ex.date ? ex.date.day : dayKey(m), time: ex && ex.date ? ex.date.time : hhmm(m), gps: ex && ex.gps });
+    } catch { bad.push(it.name); }
+  }
+  const days = new Map();
+  for (const p of pics.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time))) { if (!days.has(p.day)) days.set(p.day, []); days.get(p.day).push(p); }
+  let nNew = 0, nAdd = 0, nImg = 0;
+  for (const [day, group] of days) {
+    const imgs = [], used = [];
+    for (const p of group) {
+      try {
+        const big = await tbResize(p.file, 2000, 0.85), small = await tbResize(p.file, 480, 0.8), id = tbId('b');
+        await tbStore.saveImg(id + '.jpg', big.blob);
+        await tbStore.saveImg(id + '-k.jpg', small.blob);
+        tbDb.set(tbKey('img:' + id + '.jpg'), big.blob); tbDb.set(tbKey('img:' + id + '-k.jpg'), small.blob);
+        tb.urls.set(id + '-k.jpg', Promise.resolve(URL.createObjectURL(small.blob)));
+        imgs.push({ id, w: big.w, h: big.h }); used.push(p.name);
+      } catch (e) {
+        if (tbOffline(e)) throw new Error('keine Verbindung – die Bilder bleiben im Ordner und werden später übernommen.');
+        bad.push(p.name);
+      }
+    }
+    if (!imgs.length) continue;
+    const now = new Date().toISOString();
+    const prev = Object.values(tb.index.items).find(m => !m.deleted && m.src === 'eingang' && m.date === day && m.kind === 'eintrag');
+    let obj;
+    if (prev) {
+      obj = await tbGetObj(prev.id);
+      obj = { ...obj, images: [...obj.images, ...imgs], updated: now };
+      nAdd++;
+    } else {
+      const first = group.find(p => p.gps);
+      let weather = null;
+      if (first) {
+        const geo = first.gps, ort = tbPlaceFor(geo);
+        const place = ort ? ort.title : (await tbPlaceNameOnce(geo.lat, geo.lon)) || geo.lat.toFixed(3) + ', ' + geo.lon.toFixed(3);
+        const w = await tbWeatherAt(day, first.time, geo.lat, geo.lon);
+        weather = { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon, src: 'bild' };
+      }
+      obj = { v: 1, id: tbId('e'), kind: 'eintrag', date: day, time: group[0].time, title: '', text: '', event: null, task: null, tags: [], images: imgs, weather, src: 'eingang', created: now, updated: now };
+      nNew++;
+    }
+    await tbStore.saveObj(obj);
+    tb.objs.set(obj.id, obj); tbDb.set(tbKey('obj:' + obj.id), obj);
+    await tbPushIndex([tbMeta(obj)]);
+    await done(used);
+    nImg += used.length;
+  }
+  await done(bad, true);
+  tbRefreshViews();
+  const parts = [];
+  if (nImg) parts.push((nImg === 1 ? '1 Bild' : nImg + ' Bilder') + ' aus dem Eingangsordner übernommen' + (nNew ? ` – ${nNew === 1 ? 'ein neuer Eintrag' : nNew + ' neue Einträge'}` : '') + (nAdd ? `${nNew ? ',' : ' –'} ${nAdd === 1 ? 'ein Eintrag ergänzt' : nAdd + ' Einträge ergänzt'}` : '') + '.');
+  if (bad.length) parts.push(`${bad.length === 1 ? 'Ein Bild war' : bad.length + ' Bilder waren'} nicht lesbar (Ordner „nicht lesbar“).`);
+  if (parts.length) status(parts.join(' '), bad.length ? 'error' : 'info');
 }

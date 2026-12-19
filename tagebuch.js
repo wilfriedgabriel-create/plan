@@ -284,7 +284,7 @@ function tbFindByTitle(t) {
 }
 const tbTitleOf = m => m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind];
 const tbExcerpt = t => String(t || '').replace(tbLinkRe, '$1').replace(/\[ \]\s/g, '☐ ').replace(/\[>\]\s/g, '☑ ').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
-const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, ...(o.props ? { props: o.props } : {}), ...(o.hidden ? { hidden: true } : {}), updated: o.updated });
+const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, ...(o.props ? { props: o.props } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o.src === 'eingang' ? { src: o.src } : {}), updated: o.updated });
 // Verborgene Einträge und Notizen (hidden) erscheinen nur, wenn „Verborgene zeigen“ an ist; im Netz nie. Links finden sie trotzdem (tbAll).
 const tbAll = () => Object.values(tb.index.items).filter(m => !m.deleted);
 const tbLive = () => tb.showHidden ? tbAll() : tbAll().filter(m => !m.hidden);
@@ -1620,6 +1620,9 @@ function tbBind() {
   $('jrToday').onclick = tbToday;
   if (HOST && !QUICK) { $('jrNoteWin').classList.remove('hidden'); $('jrNoteWin').onclick = () => HOST.postMessage('app:notiz'); }
   $('jrNewNote').onclick = () => tbEdit(null, { kind: 'notiz', date: tb.filter.day || undefined });
+  $('jrPhotos').onclick = tbPickPhotos;
+  if (HOST && !QUICK) { $('jrInbox').classList.remove('hidden'); $('jrInbox').onclick = () => HOST.postMessage('app:eingang'); }
+  tbBindPhotoDrop();
   $('tbWriteBtn').onclick = () => tbEdit(null, { kind: 'notiz', date: dayKey(state.anchor) });
   $('jrSearch').addEventListener('input', e => tbSearch(e.target.value));
   $('jrHidden').onclick = () => { tb.showHidden = !tb.showHidden; tb.shown = 40; tbRender(); };
@@ -1633,8 +1636,8 @@ function tbBind() {
     const l = e.target.closest('.jr-text [data-link]'); if (l) tbOpenLink(l.dataset.link);
   });
   window.addEventListener('popstate', tbPop);
-  window.addEventListener('online', () => tbFlush());
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) tbFlush(); });
+  window.addEventListener('online', () => { tbFlush(); tbInboxCheck(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tbFlush(); tbInboxCheck(); } });
   $('eventDlg').addEventListener('close', () => { if (tb.open) setTimeout(tbRender, 50); });
   window.addEventListener('beforeunload', () => { if (tb.ed && tb.ed.dirty && !state.demo) { try { localStorage.setItem(TB_DRAFT, JSON.stringify({ base: tb.ed.o ? tb.ed.o.id : null, baseUpdated: tb.ed.o ? tb.ed.o.updated : null, at: Date.now(), ...tb.ed.read() })); } catch { } } });
 }

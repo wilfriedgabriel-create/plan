@@ -759,3 +759,5 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 .task-note.on{color:var(--accent);border-color:var(--line-soft);background:var(--accent-soft)}
 .task-note:hover{border-color:var(--accent);color:var(--accent)}
 @media (hover:none){.task-note{opacity:1}}
+.journal.jr-dropping{outline:3px dashed var(--accent);outline-offset:-8px}
+.journal.jr-dropping::after{content:"Bilder hier ablegen – Datum, Ort und Wetter kommen aus dem Bild";position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--surface);color:var(--ink);padding:14px 20px;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.18);pointer-events:none;z-index:50}

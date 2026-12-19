@@ -194,7 +194,7 @@ async function login() {
   try {
     if (MOBILE) return await msalApp.loginRedirect({ scopes: SCOPES, extraScopesToConsent: [...WRITE_CAL, ...TB_SCOPES], prompt: 'select_account' });
     const r = await msalApp.loginPopup({ scopes: SCOPES, extraScopesToConsent: [...WRITE_CAL, ...TB_SCOPES], prompt: 'select_account' });
-    state.account = r.account; state.demo = false; tbReset(); setSignedIn(true); tbSharePending(); await refresh();
+    state.account = r.account; state.demo = false; tbReset(); setSignedIn(true); tbSharePending(); await refresh(); tbInboxCheck();
   } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); }
 }
 function setSignedIn(v) {
@@ -1399,7 +1399,7 @@ async function init() {
   if (MOBILE) { try { await msalApp.handleRedirectPromise(); } catch (e) { status('Anmeldung fehlgeschlagen: ' + errText(e), 'error'); } }
   const cached = msalApp.getAllAccounts();
   if (QUICK) { $('quickBar').append($('status')); if (cached.length) { state.account = cached[0]; setSignedIn(true); tbQuickStart(); } else status('Bitte zuerst im Journal-Fenster mit Microsoft anmelden.', 'busy'); return; }
-  if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); tbSharePending(); await refresh(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); if (deep.note) window.mwActivate({ note: deep.note }); }
+  if (cached.length) { state.account = cached[0]; setSignedIn(true); tbResume(); tbSharePending(); await refresh(); tbInboxCheck(); if (deep.eventId) window.mwActivate({ eventId: deep.eventId }); if (deep.note) window.mwActivate({ note: deep.note }); }
   else status('Bitte mit Microsoft anmelden.', 'busy');
 }
 init();
