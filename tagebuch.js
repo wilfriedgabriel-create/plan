@@ -620,6 +620,61 @@ async function tbToStudio(o, btn) {
   } catch (e) { status('Konnte nicht an das Schreibstudio gehen: ' + errText(e), 'error'); }
   finally { if (btn) btn.disabled = false; }
 }
+/* ---------- Notiz nach Obsidian: Markdown in Vault\Zettel (OneDrive\Obsidian\Vault\Zettel), Bilder in Zettel\Anhänge.
+   Am PC schreibt das Desktop-Programm direkt (/api/obsidian), am Handy geht es über OneDrive (Files.ReadWrite, erst beim ersten Mal).
+   Dieselbe Notiz (journal-id) wird beim erneuten Senden ersetzt, ein fremder Zettel mit gleichem Namen bleibt (dann „Titel (2).md“). ---------- */
+const TB_OBS_DIR = '/me/drive/root:/Obsidian/Vault/Zettel', TB_OBS_SCOPES = ['Files.ReadWrite'];
+const tbObsName = t => (String(t || '').replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 120).trim() || 'Notiz');
+function tbObsMarkdown(o, imgNames) {
+  const y = v => /^[\w .,()äöüÄÖÜß-]*$/.test(v) ? v : JSON.stringify(v);
+  const tags = (o.tags || []).map(t => t.replace(/\s+/g, '-'));
+  const head = ['---', 'journal-id: ' + o.id, 'datum: ' + o.date, o.time ? 'zeit: "' + o.time + '"' : null,
+    tags.length ? 'tags: [' + tags.map(y).join(', ') + ']' : null,
+    o.weather && o.weather.place ? 'ort: ' + y(o.weather.place) : null,
+    o.event ? 'termin: ' + y(o.event.subject) : null, 'quelle: Wilfrieds Journal', '---', ''].filter(v => v !== null);
+  // [ ] und [>] (an To Do übergeben) als Obsidian-Aufgaben; [[Titel]] und #Tags passen schon
+  const text = String(o.text || '').replace(/\u200b/g, '').replace(/\r\n?/g, '\n')
+    .replace(/^(\s*)(?:[-•*]\s+)?\[ \]\s+/gm, '$1- [ ] ').replace(/^(\s*)(?:[-•*]\s+)?\[>\]\s+/gm, '$1- [>] ');
+  return head.join('\n') + '\n' + text.trim() + '\n' + (imgNames.length ? '\n' + imgNames.map(n => `![[${n}]]`).join('\n') + '\n' : '');
+}
+async function tbToObsidian(o, btn) {
+  const title = o.title || tbTitleOf(o) || 'Notiz', base = tbObsName(title);
+  if (state.demo) return status(`Demo: „${title}“ würde jetzt als „${base}.md“ nach Obsidian (Zettel) gehen.`);
+  if (!store.remote && !tbOnline()) return status('Ohne Netz geht das am Handy nicht – bitte später noch einmal.', 'error');
+  if (btn) btn.disabled = true;
+  status('Wird nach Obsidian kopiert …', 'busy');
+  try {
+    const imgs = [];
+    for (const i of o.images || []) { const b = await tbImgBlob(i.id + '.jpg'); if (b) imgs.push({ name: i.id + '.jpg', blob: b }); }
+    const md = tbObsMarkdown(o, imgs.map(i => i.name));
+    let where;
+    if (store.remote) {
+      const api = (p, body) => fetch('/api/obsidian' + p, { method: 'POST', headers: { 'X-MeineWoche': '1' }, body });
+      for (const i of imgs) { const r = await api('/bild?name=' + encodeURIComponent(i.name), i.blob); if (!r.ok) throw new Error('Bild: ' + r.status); }
+      const r = await api(`?name=${encodeURIComponent(base + '.md')}&id=${encodeURIComponent(o.id)}`, new Blob([md], { type: 'text/markdown' }));
+      if (r.status === 404) throw new Error('Den Obsidian-Vault (OneDrive\\Obsidian\\Vault) gibt es auf diesem Rechner nicht.');
+      if (!r.ok) throw new Error(String(r.status));
+      where = (await r.json()).datei.split('\\').slice(-2).join(' › ');
+    } else {
+      const put = (p, body, type) => graph(`${TB_OBS_DIR}/${p.split('/').map(encodeURIComponent).join('/')}:/content`, { method: 'PUT', headers: { 'Content-Type': type }, body, scopes: TB_OBS_SCOPES });
+      let name = base + '.md';
+      for (let n = 2; n < 30; n++) {   // gleicher Name: nur ersetzen, wenn es dieselbe Notiz ist
+        let m = null;
+        try { m = await graph(`${TB_OBS_DIR}/${encodeURIComponent(name)}`, { scopes: TB_OBS_SCOPES }); }
+        catch (e) { if (!/^404/.test(e.message)) throw e; }
+        if (!m) break;
+        const old = await (await fetch(m['@microsoft.graph.downloadUrl'])).text();
+        if (old.includes('journal-id: ' + o.id)) break;
+        name = `${base} (${n}).md`;
+      }
+      for (const i of imgs) await put('Anhänge/' + i.name, i.blob, 'image/jpeg');
+      await put(name, md, 'text/markdown');
+      where = 'Zettel › ' + name;
+    }
+    status(`In Obsidian abgelegt: ${where}`);
+  } catch (e) { status('Konnte nicht nach Obsidian kopieren: ' + errText(e), 'error'); }
+  finally { if (btn) btn.disabled = false; }
+}
 async function tbExportObj(o) {
   if (!tbCanOneNote()) return;
   if (o.onenote && !confirm('Neu nach OneNote ausgeben?\nDie bisherige OneNote-Seite wird dabei gelöscht und durch eine neue ersetzt.')) return;
@@ -1114,6 +1169,7 @@ async function tbRead(id) {
         o.onenote ? h('button', { class: 'ghost', title: 'Die ausgegebene Seite in OneNote öffnen', onclick: async () => { await resolveLink(o.onenote); openOneNote(o.onenote); } }, 'In OneNote') : null,
         h('button', { class: 'ghost', title: o.onenote ? 'Neu nach OneNote ausgeben (ersetzt die bisherige Seite)' : 'Als Seite in OneNote ausgeben (Persönlich › Tagebuch)', onclick: () => tbExportObj(o) }, o.onenote ? '↻' : '→ OneNote'),
         o.kind === 'notiz' ? h('button', { class: 'ghost', title: 'An den markierten Zweig im Mindmap Schreibstudio schicken (dort bestätigen)', onclick: e => tbToStudio(o, e.currentTarget) }, '→ Schreibstudio') : null,
+        o.kind === 'notiz' ? h('button', { class: 'ghost', title: 'Als Markdown-Zettel in den Obsidian-Vault kopieren (Vault › Zettel; erneut senden ersetzt ihn)', onclick: e => tbToObsidian(o, e.currentTarget) }, '→ Obsidian') : null,
         tbIsPage(o) ? null : tbHideBtn(o),
         h('button', { class: 'ghost', onclick: () => tbEdit(o) }, 'Bearbeiten'),
         h('button', { class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')),
