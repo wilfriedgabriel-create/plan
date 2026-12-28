@@ -907,9 +907,10 @@ function renderSeelen() {
 let clockTimer = null;
 function loadAstro() {
   const host = $('astro'), pl = store.data.prefs.place, box = h('div'); clearTimeout(clockTimer);
-  const now = new Date(); box.innerHTML = chartSvg(now, pl); host.className = 'astro';
+  const now = new Date(), asp = aspects(skyNow(now)); box.innerHTML = chartSvg(now, pl, asp); host.className = 'astro';
   const svg = box.firstChild; svg.querySelector('title') || svg.prepend(Object.assign(document.createElementNS('http://www.w3.org/2000/svg', 'title'), { textContent: pl ? 'Horoskop des Augenblicks – Aszendent und Häuser für ' + pl.name : 'Horoskop des Augenblicks' }));
   host.replaceChildren(svg, ...(pl ? [] : [h('p', { class: 'small chart-note' }, 'Für Aszendent und Häuser die Standortfreigabe erlauben oder oben beim Wetter einen Ort wählen.')]));
+  aspectHover(svg, asp, now);
   const ph = planetHour(now, pl), hourName = k => k === 'su' ? 'Sonnenstunde' : PLANETS[k][1] + 'stunde';
   $('clockTime').textContent = fmtTime(now);
   $('astroInfo').replaceChildren(
@@ -952,12 +953,13 @@ function houseAt(now) {
 }
 // Horoskop des Augenblicks – Tierkreis, Planeten und Aspekte, dazu Aszendent, MC und gleich große Häuser
 // für den Wetter-Ort (Aszendent links). Ohne Ort steht 0° Widder links, Achsen und Häuser entfallen.
-function chartSvg(now, pl) {
+function chartSvg(now, pl, asp) {
   const R = Math.PI / 180, b = skyNow(now), { asc, mc } = pl ? axes(now, pl) : { asc: 0, mc: 0 };
   const pt = (lon, r) => { const a = (180 + lon - asc) * R; return [(160 + r * Math.cos(a)).toFixed(1), (160 - r * Math.sin(a)).toFixed(1)]; };
   const seg = (p, q, cls) => `<line class="${cls}" x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}"/>`, line = (lon, r1, r2, cls) => seg(pt(lon, r1), pt(lon, r2), cls);
   const text = (lon, r, cls, s, title) => { const p = pt(lon, r); return `<text class="${cls}" x="${p[0]}" y="${p[1]}">${title ? `<title>${title}</title>` : ''}${s}</text>`; };
   let s = '<circle class="c-ring" cx="160" cy="160" r="140"/><circle class="c-inner" cx="160" cy="160" r="118"/>';
+  for (let i = 0; i < 12; i++) s += `<path class="c-zod" fill="${ZODIAC_COLORS[i]}" d="M${pt(i * 30, 140)} A140 140 0 0 0 ${pt(i * 30 + 30, 140)} L${pt(i * 30 + 30, 118)} A118 118 0 0 1 ${pt(i * 30, 118)} Z"/>`;
   for (let i = 0; i < 12; i++) s += line(i * 30, 118, 140, 'c-line') + text(i * 30 + 15, 129, 'c-sign e' + i % 4, SIGN_GLYPHS[i] + '︎', SIGN_NAMES[i]);
   for (let g = 0; g < 360; g += 5) if (g % 30) s += line(g, 118, g % 10 ? 115.5 : 113.5, 'c-tick');
   if (pl) {
@@ -965,26 +967,85 @@ function chartSvg(now, pl) {
     s += line(mc, 58, 118, 'c-axis') + line(mc + 180, 58, 118, 'c-axis') + text(asc, 151, 'c-ax', 'AC', 'Aszendent ' + Math.floor(asc % 30) + '° ' + SIGN_NAMES[Math.floor(asc / 30)])
       + text(mc, 151, 'c-ax', 'MC', 'Himmelsmitte ' + Math.floor(mc % 30) + '° ' + SIGN_NAMES[Math.floor(mc / 30)]);
   }
-  const main = ['su', 'mo', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'];                       // Aspekte: Opposition, Quadrat (rot), Trigon, Sextil (blau)
-  main.forEach((k, i) => main.slice(i + 1).forEach(j => {
-    const d = Math.abs(((b[k].lon - b[j].lon + 540) % 360) - 180), a = [[180, 6, 'hard'], [90, 6, 'hard'], [120, 6, 'soft'], [60, 4, 'soft']].find(x => Math.abs(d - x[0]) <= x[1]);
-    if (a) s += seg(pt(b[k].lon, 58), pt(b[j].lon, 58), 'c-asp ' + a[2]);
-  }));
+  for (const a of asp) if (a.cls) s += seg(pt(a.a.lon, 58), pt(a.b.lon, 58), 'c-asp ' + a.cls);      // Konjunktionen ohne Linie, sie stehen beim Planeten
   s += '<circle class="c-line" cx="160" cy="160" r="58"/>';
   const ps = Object.keys(PLANETS).filter(k => b[k]).map(k => ({ p: b[k], at: b[k].lon })).sort((x, y) => x.at - y.at);
   for (let n = 0; n < 80; n++) ps.forEach((x, i) => {                                             // eng stehende Planeten auseinanderrücken
     const y = ps[(i + 1) % ps.length], gap = ((y.at - x.at + 540) % 360) - 180; if (y !== x && gap < 12) { x.at -= (12 - gap) / 2; y.at += (12 - gap) / 2; }
   });
   for (const { p, at } of ps) {
-    const name = PLANETS[p.key][1] + ' ' + p.deg + '° ' + SIGN_NAMES[p.sign] + (p.retro ? ', rückläufig' : '');
+    const name = PLANETS[p.key][1] + ' ' + p.deg + '° ' + SIGN_NAMES[p.sign] + (p.retro ? ', rückläufig' : '')
+      + asp.filter(a => !a.cls && (a.a.key === p.key || a.b.key === p.key)).map(a => ` · Konjunktion ${PLANETS[(a.a.key === p.key ? a.b : a.a).key][1]} (${orbText(a.orb)})`).join('');
     s += line(p.lon, 118, 112, 'c-mark') + seg(pt(p.lon, 112), pt(at, 108), 'c-mark') + text(at, 99, 'c-pl', PLANETS[p.key][0] + '︎', name) + text(at, 82, 'c-deg' + (p.retro ? ' rx' : ''), p.deg + '°' + (p.retro ? 'r' : ''));
   }
   return `<svg class="chart" viewBox="0 0 320 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Horoskop des Augenblicks">${s}</svg>`;
 }
 
+// Aspekte des Augenblicks: Opposition, Quadrat (rot), Trigon, Sextil (blau); Konjunktionen ohne Linie (cls leer).
+const CHART_ASPECTS = [[0, 6, '', '☌', 'Konjunktion'], [180, 6, 'hard', '☍', 'Opposition'], [90, 6, 'hard', '□', 'Quadrat'], [120, 6, 'soft', '△', 'Trigon'], [60, 4, 'soft', '⚹', 'Sextil']];
+function aspects(b) {
+  const main = ['su', 'mo', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'];
+  return main.flatMap((k, i) => main.slice(i + 1).map(j => {
+    const sep = ((b[k].lon - b[j].lon + 540) % 360) - 180, x = CHART_ASPECTS.find(x => Math.abs(Math.abs(sep) - x[0]) <= x[1]);
+    return x && { a: b[k], b: b[j], cls: x[2], g: x[3], name: x[4], orb: Math.abs(Math.abs(sep) - x[0]), angle: sep < 0 ? -x[0] : x[0] };
+  })).filter(Boolean);
+}
+const orbText = o => { const m = Math.round(o * 60); return `${Math.floor(m / 60)}°${String(m % 60).padStart(2, '0')}′`; };
+// Nächster genauer Zeitpunkt eines Aspekts, vorwärts (dir 1) oder rückwärts (−1): Mond binnen zwei Tagen, sonst binnen 60; sonst null.
+function aspectExact(x, now, dir) {
+  const moon = x.a.key === 'mo' || x.b.key === 'mo', step = dir * (moon ? 36e5 : 864e5), n = moon ? 48 : 60;
+  const off = t => { const l = skyCalc.lons(new Date(t)); return ((l[x.a.key] - l[x.b.key] - x.angle + 900) % 360) - 180; };
+  let t0 = now.valueOf(), o0 = off(t0);
+  for (let i = 0; i < n; i++) {
+    let t1 = t0 + step; const o1 = off(t1);
+    if ((o0 < 0) !== (o1 < 0) && Math.abs(o0 - o1) < 90) {
+      for (let k = 0; k < 16; k++) { const m = (t0 + t1) / 2; if ((off(m) < 0) === (o0 < 0)) t0 = m; else t1 = m; }
+      return new Date(t1);
+    }
+    t0 = t1; o0 = o1;
+  }
+  return null;
+}
+function aspectNote(x, now) {
+  const later = skyCalc.lons(new Date(now.valueOf() + 36e5)), sep = ((later[x.a.key] - later[x.b.key] - x.angle + 900) % 360) - 180;
+  const closing = Math.abs(sep) < x.orb, t = aspectExact(x, now, closing ? 1 : -1);
+  const moon = x.a.key === 'mo' || x.b.key === 'mo';                       // Uhrzeit nur beim Mond, sonst genügt (und stimmt) der Tag
+  const when = t && (dayKey(t) === dayKey(now) ? 'heute' : 'am ' + fmtDate(t, { day: 'numeric', month: 'numeric' })) + (moon ? ` gegen ${fmtTime(t)} Uhr` : '');
+  return `${orbText(x.orb)} · ` + (closing ? (when ? 'genau ' + when : 'wird enger') : (when ? 'war genau ' + when : 'löst sich'));
+}
+// Überfahren (oder Antippen) der Aspektlinien: zeigt den Transit. Die Linien sind dünn, deshalb zählt die nächste im Umkreis;
+// liegen mehrere fast aufeinander, werden bis zu drei genannt.
+function aspectHover(svg, asp, now) {
+  let tip = $('aspTip'); if (!tip) document.body.append(tip = h('div', { id: 'aspTip', class: 'asp-tip hidden', role: 'status' }));
+  const lines = [...svg.querySelectorAll('.c-asp')], drawn = asp.filter(a => a.cls), notes = new Map(); let shown = '';
+  const hide = () => { tip.classList.add('hidden'); shown = ''; lines.forEach(l => l.classList.remove('on')); };
+  const dist = (l, p) => {
+    const [x1, y1, x2, y2] = ['x1', 'y1', 'x2', 'y2'].map(k => +l.getAttribute(k)), dx = x2 - x1, dy = y2 - y1;
+    const f = Math.max(0, Math.min(1, ((p.x - x1) * dx + (p.y - y1) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p.x - x1 - f * dx, p.y - y1 - f * dy);
+  };
+  const move = e => {
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    const near = lines.map((l, i) => ({ i, d: dist(l, p) })).filter(x => x.d < 6).sort((x, y) => x.d - y.d), hit = near.filter(x => x.d < near[0].d + 1.5).slice(0, 3).map(x => x.i);
+    if (!hit.length) return hide();
+    if (hit.join() !== shown) {
+      shown = hit.join(); lines.forEach((l, i) => l.classList.toggle('on', hit.includes(i)));
+      tip.replaceChildren(...hit.map(i => {
+        const x = drawn[i]; if (!notes.has(i)) notes.set(i, aspectNote(x, now));
+        return h('div', { class: 'asp-row ' + x.cls }, h('b', {}, h('span', { class: 'asp-g' }, sym(PLANETS[x.a.key][0] + x.g + PLANETS[x.b.key][0])), ` ${PLANETS[x.a.key][1]} ${x.name} ${PLANETS[x.b.key][1]}`), h('small', {}, notes.get(i)));
+      }));
+      tip.classList.remove('hidden');
+    }
+    const w = tip.offsetWidth, ht = tip.offsetHeight;
+    tip.style.left = Math.max(6, Math.min(innerWidth - w - 6, e.clientX + 14)) + 'px'; tip.style.top = (e.clientY + 18 + ht > innerHeight ? e.clientY - ht - 12 : e.clientY + 18) + 'px';
+  };
+  hide(); svg.addEventListener('pointermove', move); svg.addEventListener('pointerdown', move); svg.addEventListener('pointerleave', hide);
+}
+
 /* ---------- Sternenstand (astro.com) ---------- */
 const SIGN_CODES = ['ari', 'tau', 'gem', 'can', 'leo', 'vir', 'lib', 'sco', 'sag', 'cap', 'aqu', 'pis'];
 const SIGN_NAMES = ['Widder', 'Stier', 'Zwillinge', 'Krebs', 'Löwe', 'Jungfrau', 'Waage', 'Skorpion', 'Schütze', 'Steinbock', 'Wassermann', 'Fische'];
+// Tierkreisfarben wie in der Horoskop-Werkstatt (Farbkreis nach Rudolf Steiner): Widder Karminrot … Fische Pfirsichblüt.
+const ZODIAC_COLORS = ['#d5163f', '#e8492b', '#f39a12', '#f3d417', '#bfd730', '#3fa650', '#1fb3a6', '#2b6fd6', '#32308f', '#7b3fb3', '#a5307c', '#f2a0b9'];
 const SIGN_GLYPHS = ['♈', '♉', '♊', '♋', '♌', '♍', '♎', '♏', '♐', '♑', '♒', '♓'];
 const PLANETS = { su: ['☉', 'Sonne'], mo: ['☽', 'Mond'], me: ['☿', 'Merkur'], ve: ['♀', 'Venus'], ma: ['♂', 'Mars'], ju: ['♃', 'Jupiter'], sa: ['♄', 'Saturn'], ur: ['♅', 'Uranus'], ne: ['♆', 'Neptun'], pl: ['♇', 'Pluto'], tn: ['☊', 'Mondknoten'], ch: ['⚷', 'Chiron'] };
 const glyph = (g, title) => h('span', { class: 'gl', title }, g + '\uFE0E');
@@ -1151,22 +1212,6 @@ function skyLine(d, full) {
   const list = astroEv(d).filter(e => full || !e.minor);
   return list.length ? h('div', { class: 'day-sky' + (full ? ' full' : '') }, list.map(e => astroChip(e, full))) : null;
 }
-// Wesentliche Transite des Augenblicks: ☌ □ △ ☍ mit mindestens einem langsamen Planeten, höchstens 3° Orbis, engste zuerst (ohne Mond).
-function transits(now, b) {
-  const ks = ['su', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'], later = skyCalc(new Date(now.valueOf() + 36e5)), out = [];
-  const ASP = [[0, '☌', 'Konjunktion'], [90, '□', 'Quadrat'], [120, '△', 'Trigon'], [180, '☍', 'Opposition']], dist = (x, y) => Math.abs(((x.lon - y.lon + 540) % 360) - 180);
-  ks.forEach((A, i) => ks.slice(Math.max(i + 1, 4)).forEach(B => {
-    const d = dist(b[A], b[B]), a = ASP.find(x => Math.abs(d - x[0]) <= 3); if (!a) return;
-    const orb = Math.abs(d - a[0]);
-    out.push({ a: b[A], b: b[B], g: a[1], name: a[2], orb, closing: Math.abs(dist(later[A], later[B]) - a[0]) < orb });
-  }));
-  return out.sort((x, y) => x.orb - y.orb).slice(0, 6);
-}
-// Die nächsten Stillstände, Zeichenwechsel und genauen Aspekte (ohne Mond) der kommenden zwei Wochen.
-function comingEvents(now) {
-  return [...Array(15)].flatMap((_, n) => astroEv(addDays(startOfDay(now), n))).filter(e => e.t > now && e.kind !== 'phase' && !e.minor).slice(0, 3);
-}
-const orbText = o => { const m = Math.round(o * 60); return `${Math.floor(m / 60)}°${String(m % 60).padStart(2, '0')}′`; };
 const RETRO_KEYS = ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl', 'ch'];
 function moonState(b) {
   const elong = (b.mo.lon - b.su.lon + 360) % 360;
@@ -1182,19 +1227,14 @@ function renderSky(now) {
   const row = (p, extra) => h('div', { class: 'sky-row' }, glyph(PLANETS[p.key][0], PLANETS[p.key][1]),
     h('span', { class: 'sky-pos' }, pos(p), ' ', h('span', { class: 'sky-sign' }, SIGN_NAMES[p.sign])),
     house(p) && h('span', { class: 'sky-house', title: 'Haus wie in der Astro-Uhr, vom Aszendenten des Augenblicks aus' }, house(p) + '. Haus'), extra);
-  const retro = RETRO_KEYS.map(k => b[k]).filter(p => p && p.retro), tr = transits(now, b), next = comingEvents(now);
-  const part = (title, ...items) => h('div', { class: 'sky-part' }, h('h3', {}, title), ...items);
+  const retro = RETRO_KEYS.map(k => b[k]).filter(p => p && p.retro);
   const host = $('sky'); host.className = 'sky';
   host.replaceChildren(
     row(b.su),
     row(b.mo, h('span', { class: 'sky-moon', title: `Mond ${phase}, ${lit} % beleuchtet` }, icon + ' ' + phase + ' · ' + lit + ' %')),
-    part('Rückläufig', retro.length ? h('div', { class: 'sky-retro' }, retro.map(p => h('span', { class: 'chip', title: `${PLANETS[p.key][1]} rückläufig in ${SIGN_NAMES[p.sign]}${house(p) ? `, ${house(p)}. Haus` : ''}` },
-      glyph(PLANETS[p.key][0]), ' ', PLANETS[p.key][1], ' ', pos(p)))) : h('span', { class: 'muted small' }, 'kein Planet rückläufig')),
-    part('Transite', ...(tr.length ? tr.map(t => h('div', { class: 'sky-tr', title: `${orbText(t.orb)} vom genauen Aspekt entfernt, ${t.closing ? 'wird enger' : 'löst sich'}` },
-      h('span', { class: 'sky-g' }, sym(PLANETS[t.a.key][0] + t.g + PLANETS[t.b.key][0])), h('span', {}, `${PLANETS[t.a.key][1]} ${t.name} ${PLANETS[t.b.key][1]}`),
-      h('span', { class: 'sky-when' }, orbText(t.orb)))) : [h('span', { class: 'muted small' }, 'kein enger Aspekt der langsamen Planeten')])),
-    next.length ? part('Demnächst', ...next.map(e => h('div', { class: 'sky-tr', title: `${fmtTime(e.t)} Uhr` },
-      h('span', { class: 'sky-g' + (e.cls === 'rx' ? ' rx' : '') }, sym(e.g)), h('span', {}, e.label), h('span', { class: 'sky-when' }, fmtDate(e.t, { day: 'numeric', month: 'numeric' }))))) : '');
+    h('div', { class: 'sky-retro' }, h('span', { class: 'sky-label' }, 'Rückläufig'), retro.length
+      ? retro.map(p => h('span', { class: 'chip', title: `${PLANETS[p.key][1]} rückläufig, ${p.deg}° ${SIGN_NAMES[p.sign]}${house(p) ? `, ${house(p)}. Haus` : ''}` }, glyph(PLANETS[p.key][0])))
+      : h('span', { class: 'muted small' }, 'kein Planet')));
   $('skyTime').textContent = fmtTime(now) + ' Uhr';
 }
 
@@ -1251,12 +1291,11 @@ function skyHtml(now) {
   // Symbole wie in der Karte; die Schriftangabe hält sie in OneNote einfarbig (sonst erscheinen sie als bunte Emoji).
   const sym = g => `<span style="font-family:'Segoe UI Symbol'">${g}︎</span>`, pg = p => sym(PLANETS[p.key][0]);
   const pos = p => `<b>${p.deg}°</b> ${sym(SIGN_GLYPHS[p.sign])}`, place = p => `${pg(p)} ${pos(p)} ${SIGN_NAMES[p.sign]}${house(p) ? ` · ${house(p)}. Haus` : ''}`;
-  const retro = RETRO_KEYS.map(k => b[k]).filter(p => p && p.retro), tr = transits(now, b);
+  const retro = RETRO_KEYS.map(k => b[k]).filter(p => p && p.retro);
   const lines = [
     place(b.su),
     `${place(b.mo)} · ${icon} ${phase}, ${lit} %`,
-    `<b>℞</b> ` + (retro.length ? retro.map(p => `${pg(p)} ${pos(p)}`).join(' · ') : 'kein Planet rückläufig'),
-    ...tr.map(t => `${pg(t.a)} ${sym(t.g)} ${pg(t.b)} ${PLANETS[t.a.key][1]} ${t.name} ${PLANETS[t.b.key][1]} (${orbText(t.orb)})`)
+    `<b>℞</b> ` + (retro.length ? retro.map(p => `${pg(p)} ${pos(p)}`).join(' · ') : 'kein Planet rückläufig')
   ];
   return `<p>${lines.join('<br />')}</p>`;
 }
