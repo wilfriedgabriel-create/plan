@@ -573,7 +573,7 @@ function tbYearView(y, items) {
     })));
 }
 
-/* ---------- Ausgabe nach OneNote (Abschnitt „Tagebuch“ im Notizbuch „Persönlich“) ---------- */
+/* ---------- Ausgabe nach OneNote (Abschnitt „Work“ im Notizbuch „Journal“) ---------- */
 async function tbImgBlob(name) {
   let b = state.demo ? null : await tbDb.get(tbKey('img:' + name));
   if (!b) { b = await tbStore.loadImg(name); if (b && !state.demo) tbDb.set(tbKey('img:' + name), b); }
@@ -588,7 +588,7 @@ function tbObjHtml(o, imgs) {
     + (o.tags.length ? `<p style="color:#4a6b8a">${o.tags.map(t => '#' + esc(t)).join(' ')}</p>` : '');
 }
 async function tbPostPage(title, created, body, parts) {
-  const sec = diarySection(); if (!sec) throw new Error('Der OneNote-Abschnitt „Tagebuch“ (Notizbuch „Persönlich“) wurde nicht gefunden.');
+  const sec = diarySection(); if (!sec) throw new Error(DIARY_MISSING);
   const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body>${body}<p style="color:#999;font-size:8pt">Aus dem Tagebuch in Wilfrieds Journal</p></body></html>`;
   if (!parts.length) return createPage(sec.id, html);
   const fd = new FormData();   // Seite mit Bildern: mehrteilige Anfrage, die Bilder werden mit name:… eingebunden
@@ -688,7 +688,7 @@ async function tbExportObj(o) {
     await tbStore.saveObj(obj); tb.objs.set(obj.id, obj); tbDb.set(tbKey('obj:' + obj.id), obj);
     await tbPushIndex([tbMeta(obj)]);
     if (old && old.pageId) graph(`/me/onenote/pages/${old.pageId}`, { method: 'DELETE' }).catch(() => { });
-    status('In OneNote ausgegeben (Persönlich › Tagebuch).');
+    status('In OneNote ausgegeben (Journal › Work).');
     if ($('jrDlg').open) tbRead(obj.id);
   } catch (e) { status('Ausgabe nach OneNote fehlgeschlagen: ' + errText(e), 'error'); }
 }
@@ -705,7 +705,7 @@ async function tbExportRange(items, month) {
   if (!items.length) return status('Nichts zum Ausgeben.', 'error');
   if (!tbCanOneNote()) return;
   const list = items.slice().sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || ''))).slice(0, 60), title = tbRangeTitle(list, month);
-  if (!confirm(`${list.length === 1 ? '1 Objekt' : list.length + ' Objekte'} als eine OneNote-Seite ausgeben?\n„${title}“ in Persönlich › Tagebuch` + (items.length > 60 ? '\n(Nur die ersten 60.)' : ''))) return;
+  if (!confirm(`${list.length === 1 ? '1 Objekt' : list.length + ' Objekte'} als eine OneNote-Seite ausgeben?\n„${title}“ in Journal › Work` + (items.length > 60 ? '\n(Nur die ersten 60.)' : ''))) return;
   status('Wird nach OneNote übertragen …', 'busy');
   try {
     const parts = []; let html = '', plain = '';
@@ -1167,7 +1167,7 @@ async function tbRead(id) {
           o.task ? h('span', { class: 'jr-evtag', title: 'Notiz zu dieser Aufgabe in Microsoft To Do' }, '☐ ' + o.task.title) : null, tbPlaceChip(o)),
         h('span', { class: 'spacer' }),
         o.onenote ? h('button', { class: 'ghost', title: 'Die ausgegebene Seite in OneNote öffnen', onclick: async () => { await resolveLink(o.onenote); openOneNote(o.onenote); } }, 'In OneNote') : null,
-        h('button', { class: 'ghost', title: o.onenote ? 'Neu nach OneNote ausgeben (ersetzt die bisherige Seite)' : 'Als Seite in OneNote ausgeben (Persönlich › Tagebuch)', onclick: () => tbExportObj(o) }, o.onenote ? '↻' : '→ OneNote'),
+        h('button', { class: 'ghost', title: o.onenote ? 'Neu nach OneNote ausgeben (ersetzt die bisherige Seite)' : 'Als Seite in OneNote ausgeben (Journal › Work)', onclick: () => tbExportObj(o) }, o.onenote ? '↻' : '→ OneNote'),
         o.kind === 'notiz' ? h('button', { class: 'ghost', title: 'An den markierten Zweig im Mindmap Schreibstudio schicken (dort bestätigen)', onclick: e => tbToStudio(o, e.currentTarget) }, '→ Schreibstudio') : null,
         o.kind === 'notiz' ? h('button', { class: 'ghost', title: 'Als Markdown-Zettel in den Obsidian-Vault kopieren (Vault › Zettel; erneut senden ersetzt ihn)', onclick: e => tbToObsidian(o, e.currentTarget) }, '→ Obsidian') : null,
         tbIsPage(o) ? null : tbHideBtn(o),
