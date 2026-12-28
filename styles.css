@@ -790,6 +790,16 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 .jr-tags-edit{font-size:12.5px;padding:2px 9px;border-radius:999px;line-height:1.4;white-space:nowrap;flex:none}
 .jr-tagwrap{display:grid;gap:10px;padding:18px 20px}.jr-tagdlg{display:grid;gap:10px}.jr-tagdlg form{padding:0}
 .jr-tagrows{display:grid}
-.jr-tagrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.jr-tagrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
 .jr-tagname{flex:1;min-width:0;overflow-wrap:anywhere}.jr-tagname small{color:var(--ink-3)}
 .jr-tagask{display:grid;gap:10px}.jr-tagask p{margin:0}.jr-tagask label{display:grid;gap:4px}
+.jr-tag.col{background:color-mix(in srgb,var(--tc) 20%,var(--surface));color:color-mix(in srgb,var(--tc) 60%,var(--ink))}
+.jr-tag.col:hover{border-color:var(--tc)}
+.jr-tag.col.on{background:var(--tc);color:#fff}
+.jr-text .jr-tag.col{background:none}
+.jr-tagname .jr-tag{cursor:default}
+.jr-sw{width:24px;height:24px;padding:0;border-radius:50%;flex:none;background:var(--tc);border:1px solid transparent}
+.jr-sw:hover:not(:disabled){background:var(--tc);box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--line)}
+.jr-sw.none{background:none;border:1.5px dashed var(--ink-3)}
+.jr-sw[aria-pressed="true"]{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--ink)}
+.jr-swatches{flex-basis:100%;display:flex;flex-wrap:wrap;gap:10px;padding:6px 4px 8px}

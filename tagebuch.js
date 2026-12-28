@@ -273,6 +273,34 @@ function tbTagsOf(tags, text) {
   for (const m of String(text || '').matchAll(tbTagRe)) add(m[2]);
   return out;
 }
+/* Farben der Tags: { name: { c: '#rrggbb' oder '' (keine), t: Zeitpunkt } } in store.data.prefs.tagFarben, dazu für PC und Handy
+   gemeinsam im OneDrive-App-Ordner als tagfarben.json; je Tag gilt der neuere Stand. Im Demomodus nur im Arbeitsspeicher. */
+const TB_COLORS = [['Rot', '#b83a32'], ['Orange', '#b4541a'], ['Ocker', '#8a6a12'], ['Oliv', '#66752a'], ['Grün', '#2f7d4f'], ['Türkis', '#1f7a7a'], ['Blau', '#2f6fae'], ['Indigo', '#5158b0'], ['Violett', '#7d4da3'], ['Pink', '#b03a72'], ['Braun', '#7a5a45'], ['Grau', '#66706c']];
+const TB_COLFILE = '/me/drive/special/approot:/tagfarben.json:/content';
+const tbColors = () => state.demo ? (tb.colDemo || (tb.colDemo = {})) : store.data.prefs.tagFarben || {};
+function tbTagCol(t) { const x = tbColors()[tbNorm(t)]; return x && /^#[0-9a-f]{6}$/i.test(x.c) ? x.c : ''; }
+const tbTagStyle = t => { const c = tbTagCol(t); return c ? '--tc:' + c : null; };
+const tbTagCls = t => tbTagCol(t) ? ' col' : '';
+function tbSetCols(ch) {   // { name: '#rrggbb' oder '' }
+  const next = { ...tbColors() }, t = new Date().toISOString();
+  for (const [k, c] of Object.entries(ch)) next[tbNorm(k)] = { c, t };
+  if (state.demo) { tb.colDemo = next; return; }
+  store.data.prefs.tagFarben = next; store.save();
+  clearTimeout(tb.colTimer); tb.colTimer = setTimeout(tbColSync, 1500);   // mehrere Klicks zusammen übertragen
+}
+async function tbColSync() {
+  if (!state.account || state.demo || !navigator.onLine) return;
+  try {
+    await msalApp.acquireTokenSilent({ scopes: TB_SCOPES, account: state.account });   // hier nie ein Anmeldefenster öffnen
+    const r = await tbFetch(TB_COLFILE, { cache: 'no-store' }); if (!r.ok && r.status !== 404) return;
+    const far = r.ok ? await r.json() : {}, near = tbColors(), all = { ...far };
+    let push = false, pull = false;
+    for (const [k, x] of Object.entries(near)) if (!far[k] || x.t > (far[k].t || '')) { all[k] = x; push = true; }
+    for (const [k, x] of Object.entries(far)) if (!near[k] || (x.t || '') > near[k].t) pull = true;
+    if (pull) { store.data.prefs.tagFarben = all; store.save(); tbRefreshViews(); }
+    if (push) { const w = await tbFetch(TB_COLFILE, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(all, null, 1) }); if (!w.ok) throw await tbFail(w); }
+  } catch { }   // nächster Versuch beim nächsten Aktualisieren
+}
 const tbLinkRe = /\[\[([^\[\]\n]{1,80})\]\]/g;   // [[Titel]] verweist auf ein anderes Objekt
 const tbNorm = t => String(t || '').trim().toLowerCase();
 const tbRefsOf = text => [...new Set([...String(text || '').matchAll(tbLinkRe)].map(m => tbNorm(m[1])))];
@@ -302,7 +330,7 @@ function tbRich(text) {
     .replace(/^(\s*(?:[-•*]\s+)?)\[&gt;\]\s+/, '$1<span class="jr-cb done" title="In Microsoft To Do eingetragen">☑</span> ')
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
-    .replace(tbTagRe, '$1<button type="button" class="jr-tag" data-tag="$2">#$2</button>')
+    .replace(tbTagRe, (m, pre, t) => `${pre}<button type="button" class="jr-tag${tbTagCls(t)}"${tbTagCol(t) ? ` style="${tbTagStyle(t)}"` : ''} data-tag="${t}">#${t}</button>`)
     .replace(tbLinkRe, (_, t) => { const f = tbFindByTitle(tbUnesc(t)); return `<button type="button" class="jr-link${f ? (tbIsPage(f) ? ' k-' + f.kind : '') : ' missing'}" data-link="${t}" title="${f ? 'Öffnen' : 'Gibt es noch nicht – anlegen'}">${t}</button>`; });
   // Absätze; Zeilen mit „- “ oder „1. “ werden zu Listen, eingerückte Zeilen zu Unterpunkten
   const item = /^(\s*)(?:([-•*])|(\d{1,3})[.)])\s+(.*)$/;
@@ -772,7 +800,7 @@ function tbGraph(items) {
   const ga = Math.PI * (3 - Math.sqrt(5));
   nodes.forEach((v, i) => {
     v.r = v.type === 'tag' ? 6 + 16 * Math.sqrt(v.n / maxN) : 5;
-    v.c = v.type === 'tag' ? color(v.label) : (v.m.tags && v.m.tags[0] ? color(v.m.tags[0]) : '#9aa5a0');
+    const vt = v.type === 'tag' ? v.label : (v.m.tags || [])[0]; v.c = vt ? tbTagCol(vt) || color(vt) : '#9aa5a0';
     const p = pos.get(v.id), near = !p && [...nb.get(v.id)].map(id => pos.get(id)).find(Boolean);
     if (p) { v.x = p.x; v.y = p.y; }
     else if (near) { v.x = near.x + (Math.random() - .5) * 40; v.y = near.y + (Math.random() - .5) * 40; }
@@ -815,7 +843,7 @@ function tbGraph(items) {
       h('div', { class: 'jr-net-ph' }, h('b', { style: `color:${v.c}` }, '#' + v.label), h('span', { class: 'muted small' }, list.length + (list.length === 1 ? ' Objekt' : ' Objekte')),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Schließen', onclick: () => { tb.netSel = null; light(); showPanel(); } }, '×')),
       h('button', { type: 'button', class: 'ghost small', onclick: () => { tb.layout = 'liste'; store('mw-tb-layout', 'liste'); tb.filter.tag = ''; tbFilterTag(v.label); } }, 'Liste mit diesem Tag zeigen'),
-      rel.length ? h('div', { class: 'jr-net-rel' }, rel.map(r => h('button', { type: 'button', class: 'jr-tag', onclick: () => select(r.id, true) }, '#' + r.label))) : null,
+      rel.length ? h('div', { class: 'jr-net-rel' }, rel.map(r => h('button', { type: 'button', class: 'jr-tag' + tbTagCls(r.label), style: tbTagStyle(r.label), onclick: () => select(r.id, true) }, '#' + r.label))) : null,
       h('div', { class: 'jr-net-list' }, list.slice(0, 30).map(m => h('button', { type: 'button', class: 'jr-ref', onclick: () => tbRead(m.id) },
         h('span', { class: 'jr-ref-kind' }, tbShortDate(m.date)), h('span', { class: 'jr-ref-title' }, tbTitleOf(m) || TB_KIND[m.kind])))));
   };
@@ -927,7 +955,7 @@ function tbGraph(items) {
     btn('⤢', 'Ganzes Netz zeigen', () => { view.fit = true; fit(); heat(0.06); }),
     btn('↻', 'Neu anordnen', () => { tb.netPos = new Map(); view.fit = true; tbRender(); }),
     btn(live ? '❚❚' : '▶', live ? 'Bewegung anhalten' : 'Bewegung einschalten', () => { tb.netLive = !live; store('mw-tb-netlive', tb.netLive ? '1' : '0'); tbRender(); }));
-  const legend = h('div', { class: 'jr-net-legend small muted' }, 'Farben: Themen-Gruppen (Tags, die oft zusammen vorkommen) · Punkt ziehen, Hintergrund schieben, Mausrad oder zwei Finger zoomen · Klick auf einen Tag zeigt seine Notizen',
+  const legend = h('div', { class: 'jr-net-legend small muted' }, 'Farben: deine Tag-Farben, sonst Themen-Gruppen (Tags, die oft zusammen vorkommen) · Punkt ziehen, Hintergrund schieben, Mausrad oder zwei Finger zoomen · Klick auf einen Tag zeigt seine Notizen',
     withObjs ? h('span', {}, ' · ', h('span', { class: 'ln' }), ' [[Verknüpfung]]') : null);
   const box = h('div', { class: 'jr-net-box' }, svg, tools, panel);
   requestAnimationFrame(() => { const r = svg.getBoundingClientRect(); W = r.width; H = r.height; if (view.fit) fit(); draw(); light(); showPanel(); heat(alpha); });
@@ -979,7 +1007,7 @@ function tbItems() {
     .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
 }
 function tbTagBtn(t) {
-  return h('button', { type: 'button', class: 'jr-tag' + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), onclick: e => { e.stopPropagation(); tbFilterTag(t); } }, '#' + t);
+  return h('button', { type: 'button', class: 'jr-tag' + tbTagCls(t) + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), style: tbTagStyle(t), onclick: e => { e.stopPropagation(); tbFilterTag(t); } }, '#' + t);
 }
 function tbFilterTag(t) {
   tb.filter.tag = tb.filter.tag.toLowerCase() === t.toLowerCase() ? '' : t; tb.shown = 40;
@@ -1109,7 +1137,7 @@ function tbRenderTags() {
   const count = new Map();
   for (const m of tbLive()) for (const t of m.tags || []) { const k = t.toLowerCase(), c = count.get(k); count.set(k, c ? { t: c.t, n: c.n + 1 } : { t, n: 1 }); }
   const tags = [...count.values()].sort((a, b) => b.n - a.n || a.t.localeCompare(b.t, 'de'));
-  $('jrTags').replaceChildren(...(tags.length ? [h('button', { type: 'button', class: 'jr-tags-edit', title: 'Tags in allen Einträgen umbenennen oder löschen', onclick: () => tbTagsDlg() }, '✎ Bearbeiten')] : []), ...(tags.length ? tags.map(({ t, n }) => h('button', { type: 'button', class: 'jr-tag' + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), onclick: () => tbFilterTag(t) }, '#' + t, h('small', {}, ' ' + n)))
+  $('jrTags').replaceChildren(...(tags.length ? [h('button', { type: 'button', class: 'jr-tags-edit', title: 'Tags färben, umbenennen oder löschen', onclick: () => tbTagsDlg() }, '✎ Bearbeiten')] : []), ...(tags.length ? tags.map(({ t, n }) => h('button', { type: 'button', class: 'jr-tag' + tbTagCls(t) + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), style: tbTagStyle(t), onclick: () => tbFilterTag(t) }, '#' + t, h('small', {}, ' ' + n)))
     : [h('span', { class: 'muted small' }, 'Tags entstehen beim Schreiben mit #wort oder im Feld „Tags“.')]));
   const dl = $('jrTagList'); if (dl) dl.replaceChildren(...tags.map(({ t }) => h('option', { value: t })));
   // Ein- und Ausklappen (am PC); zugeklappt zeigt der Kopf die Zahl der Tags und einen gewählten Tag.
@@ -1164,16 +1192,20 @@ function tbTagsDlg() {
   const say = (t, cls) => { hint.textContent = t || ''; hint.className = 'dlg-hint' + (cls ? ' ' + cls : ''); };
   const n = c => c === 1 ? '1 Eintrag' : c + ' Einträgen';
   const all = () => { const c = new Map(); for (const m of tbLive()) for (const t of m.tags || []) { const k = tbNorm(t), x = c.get(k); c.set(k, { t: x ? x.t : t, n: x ? x.n + 1 : 1 }); } return [...c.values()].sort((a, b) => a.t.localeCompare(b.t, 'de')); };
-  const box = h('div', { class: 'jr-tagdlg' }); let q = '';
+  const box = h('div', { class: 'jr-tagdlg' }); let q = '', open = '';
   const btn = (label, onclick, cls = 'ghost') => h('button', { type: 'button', class: cls, onclick }, label);
   const list = () => {
     const rows = h('div', { class: 'jr-tagrows' });
     const paint = () => {
       const hits = all().filter(x => !q || tbNorm(x.t).includes(tbNorm(q).replace(/^#/, '')));
-      rows.replaceChildren(...(hits.length ? hits.map(x => h('div', { class: 'jr-tagrow' }, h('span', { class: 'jr-tagname' }, '#' + x.t, h('small', {}, ' ' + x.n)),
-        btn('Umbenennen', () => rename(x.t)), btn('Löschen', () => ask(x.t, ''), 'ghost danger-text'))) : [h('p', { class: 'muted' }, 'Kein Tag gefunden.')]));
+      rows.replaceChildren(...(hits.length ? hits.map(x => h('div', { class: 'jr-tagrow' },
+        h('button', { type: 'button', class: 'jr-sw' + (tbTagCol(x.t) ? '' : ' none'), style: tbTagStyle(x.t), title: 'Farbe wählen', 'aria-label': 'Farbe für #' + x.t, 'aria-expanded': String(open === x.t), onclick: () => { open = open === x.t ? '' : x.t; paint(); } }),
+        h('span', { class: 'jr-tagname' }, h('span', { class: 'jr-tag' + tbTagCls(x.t), style: tbTagStyle(x.t) }, '#' + x.t), h('small', {}, ' ' + x.n)),
+        btn('Umbenennen', () => rename(x.t)), btn('Löschen', () => ask(x.t, ''), 'ghost danger-text'),
+        open === x.t ? h('div', { class: 'jr-swatches', role: 'group', 'aria-label': 'Farbe für #' + x.t }, [['Keine Farbe', ''], ...TB_COLORS].map(([name, c]) =>
+          h('button', { type: 'button', class: 'jr-sw' + (c ? '' : ' none'), style: c ? '--tc:' + c : null, title: name, 'aria-label': name, 'aria-pressed': String(tbTagCol(x.t) === c), onclick: () => { tbSetCols({ [x.t]: c }); open = ''; paint(); tbRefreshViews(); } }))) : null)) : [h('p', { class: 'muted' }, 'Kein Tag gefunden.')]));
     };
-    box.replaceChildren(h('input', { type: 'search', placeholder: 'Tag suchen …', 'aria-label': 'Tag suchen', value: q, oninput: e => { q = e.target.value; paint(); } }), rows);
+    box.replaceChildren(h('input', { type: 'search', placeholder: 'Tag suchen …', 'aria-label': 'Tag suchen', value: q, oninput: e => { q = e.target.value; paint(); } }), h('p', { class: 'muted small' }, 'Der Kreis vor dem Tag wählt seine Farbe.'), rows);
     paint();
   };
   const rename = (from, value = from) => {
@@ -1209,6 +1241,7 @@ function tbTagsDlg() {
     const progress = i => say(`${i} von ${ids.length} geändert …`); progress(0);
     let fails = [];
     try { fails = await tbTagRun(ids, from, to, progress); } catch (e) { fails = [e]; } finally { tb.tagBusy = false; }
+    if (!fails.length && tbNorm(from) !== tbNorm(to) && tbTagCol(from)) tbSetCols({ [from]: '', ...(to && !tbTagCol(to) ? { [to]: tbTagCol(from) } : {}) });   // die Farbe zieht mit um
     if (!fails.length && tbNorm(tb.filter.tag) === tbNorm(from)) tb.filter.tag = to;
     tbRefreshViews(); list();
     if (fails.length) say(`Nicht alles konnte geändert werden (${errText(fails[0])}). Bitte noch einmal ausführen, dann wird der Rest nachgeholt.`, 'error');
@@ -1576,7 +1609,7 @@ function tbEdit(o, opts = {}) {
     else if (e.key === 'Backspace' && !fTag.value && ed.tags.length) { ed.tags.pop(); renderTags(); tbDirty(); }
   });
   fTag.addEventListener('blur', addTag);
-  const renderTags = () => tagBox.replaceChildren(...ed.tags.map(t => h('span', { class: 'jr-tag on' }, '#' + t, h('button', { type: 'button', class: 'jr-tag-x', 'aria-label': 'Tag entfernen', onclick: () => { ed.tags = ed.tags.filter(x => x !== t); renderTags(); tbDirty(); } }, '×'))), fTag);
+  const renderTags = () => tagBox.replaceChildren(...ed.tags.map(t => h('span', { class: 'jr-tag on' + tbTagCls(t), style: tbTagStyle(t) }, '#' + t, h('button', { type: 'button', class: 'jr-tag-x', 'aria-label': 'Tag entfernen', onclick: () => { ed.tags = ed.tags.filter(x => x !== t); renderTags(); tbDirty(); } }, '×'))), fTag);
 
   /* Wetter (nur bei neuen Einträgen von heute, Ort aus der Wetteranzeige) */
   const wxBox = h('span', { class: 'jr-wx' });
