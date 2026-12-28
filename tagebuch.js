@@ -275,12 +275,13 @@ function tbTagsOf(tags, text) {
 }
 /* Farben der Tags: { name: { c: '#rrggbb' oder '' (keine), t: Zeitpunkt } } in store.data.prefs.tagFarben, dazu für PC und Handy
    gemeinsam im OneDrive-App-Ordner als tagfarben.json; je Tag gilt der neuere Stand. Im Demomodus nur im Arbeitsspeicher. */
-const TB_COLORS = [['Rot', '#b83a32'], ['Orange', '#b4541a'], ['Ocker', '#8a6a12'], ['Oliv', '#66752a'], ['Grün', '#2f7d4f'], ['Türkis', '#1f7a7a'], ['Blau', '#2f6fae'], ['Indigo', '#5158b0'], ['Violett', '#7d4da3'], ['Pink', '#b03a72'], ['Braun', '#7a5a45'], ['Grau', '#66706c']];
+const TB_COLORS = [['Rot', '#b83a32'], ['Orange', '#b4541a'], ['Hellgelb', '#f7e27a'], ['Zitronengelb', '#f2d21f'], ['Sonnengelb', '#f5b921'], ['Ocker', '#8a6a12'], ['Oliv', '#66752a'], ['Grün', '#2f7d4f'], ['Türkis', '#1f7a7a'], ['Hellblau', '#7cc4ee'], ['Blau', '#2f6fae'], ['Indigo', '#5158b0'], ['Violett', '#7d4da3'], ['Pink', '#b03a72'], ['Braun', '#7a5a45'], ['Grau', '#66706c']];
 const TB_COLFILE = '/me/drive/special/approot:/tagfarben.json:/content';
 const tbColors = () => state.demo ? (tb.colDemo || (tb.colDemo = {})) : store.data.prefs.tagFarben || {};
 function tbTagCol(t) { const x = tbColors()[tbNorm(t)]; return x && /^#[0-9a-f]{6}$/i.test(x.c) ? x.c : ''; }
 const tbTagStyle = t => { const c = tbTagCol(t); return c ? '--tc:' + c : null; };
-const tbTagCls = t => tbTagCol(t) ? ' col' : '';
+const tbHell = c => parseInt(c.slice(1, 3), 16) * .3 + parseInt(c.slice(3, 5), 16) * .59 + parseInt(c.slice(5, 7), 16) * .11 > 150;   // helle Töne bekommen dunkle Schrift
+const tbTagCls = t => { const c = tbTagCol(t); return c ? ' col' + (tbHell(c) ? ' hell' : '') : ''; };
 function tbSetCols(ch) {   // { name: '#rrggbb' oder '' }
   const next = { ...tbColors() }, t = new Date().toISOString();
   for (const [k, c] of Object.entries(ch)) next[tbNorm(k)] = { c, t };
