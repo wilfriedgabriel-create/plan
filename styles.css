@@ -234,7 +234,6 @@ body[data-view="day"] .onenote-card:has(.selection.muted){display:none}
 .astro-info .ph{align-items:flex-start}
 .astro-info .ph b{display:block;font-size:12.5px;color:var(--ink);word-break:break-word}
 .astro-info .ph small{font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
-.astro-place{font-size:11.5px;color:var(--ink-3)}
 .astro-card .source{grid-area:link;margin-top:6px;text-align:left}
 @media (min-height:1000px){   /* hohe Fenster: Horoskop über die ganze Breite */
   .astro-card{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"head head" "chart chart" "info link";grid-template-rows:auto auto auto}
@@ -262,19 +261,21 @@ body[data-view="day"] .onenote-card:has(.selection.muted){display:none}
 .sky-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
 .gl{font-family:"Segoe UI Symbol","Noto Sans Symbols 2",sans-serif;font-size:17px;line-height:1;color:var(--accent-strong)}
 .sky-row>.gl:first-child{width:24px;text-align:center;flex:0 0 auto;font-size:19px}
-.gl.ac{font-family:inherit;font-size:12px!important;font-weight:700;letter-spacing:.04em}
 .sky-pos{white-space:nowrap}.sky-pos .gl{color:var(--ink)}
 .sky-sign{color:var(--ink-2);font-size:12.5px}
 .sky-house{margin-left:auto;font-size:11.5px;padding:1px 8px;border-radius:999px;background:var(--line-soft);color:var(--ink-2);white-space:nowrap}
 .sky-moon{flex:1 0 100%;padding-left:32px;margin-top:-4px;font-size:12px;color:var(--ink-2)}
-.sky-rulers{margin-left:auto;display:flex;gap:10px;font-size:12.5px;white-space:nowrap}
-.sky-ruler .gl{font-size:15px}.sky-h{color:var(--ink-3);font-size:11.5px}
+.sky-part{display:grid;gap:4px;padding-top:7px;border-top:1px solid var(--line-soft)}
+.sky-part h3{margin:0;font-size:11.5px;font-weight:600;color:var(--ink-3)}
+.sky-tr{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:6px;align-items:baseline;font-size:12.5px;line-height:1.35;cursor:help}
+.sky-g{font-family:"Segoe UI Symbol","Noto Sans Symbols 2",sans-serif;font-size:14px;color:var(--accent-strong);white-space:nowrap}
+.sky-g.rx{color:#b3261e}
+.sky-when{font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rx{font-family:"Segoe UI Symbol",serif;color:#b3261e;font-size:12px;margin-left:1px}
-.rx.big{font-size:17px;width:24px;text-align:center;flex:0 0 auto;margin:0}
-.sky-retro{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--line-soft)}
+.sky-retro{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .chip{display:inline-flex;align-items:baseline;gap:3px;padding:2px 9px;border-radius:999px;background:color-mix(in srgb,#b3261e 9%,var(--surface));font-size:12.5px;white-space:nowrap}
 .chip .gl{font-size:15px;color:var(--ink)}
-@media (prefers-color-scheme:dark){.rx{color:#ff8a80}}
+@media (prefers-color-scheme:dark){.rx,.sky-g.rx{color:#ff8a80}}
 
 /* Wetter in der Kopfleiste */
 .weather{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);font-size:13px;white-space:nowrap;color:var(--ink)}

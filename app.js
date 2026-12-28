@@ -855,8 +855,8 @@ async function diaryPage() {
   if (!sec) return status('Der OneNote-Abschnitt „Tagebuch“ (Notizbuch „Persönlich“) wurde nicht gefunden.', 'error');
   const isToday = dayKey(d) === dayKey(new Date()), created = isToday ? new Date() : new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
   const title = fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  const sky = isToday ? (state.sky || await loadSky()) : null;
-  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body>${riseSetHtml(d)}${sky ? skyHtml(sky) : ''}<p></p></body></html>`;
+  if (isToday && !state.sky) await loadSky();
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body>${riseSetHtml(d)}${isToday ? skyHtml(new Date()) : ''}<p></p></body></html>`;
   $('diaryBtn').disabled = true;
   try {
     const link = pageLink(await createPage(sec.id, html));
@@ -915,8 +915,8 @@ function loadAstro() {
   $('astroInfo').replaceChildren(
     ph ? h('div', { class: 'ph', title: `Planetenstunde: ${PLANETS[ph.k][1]} – ${ph.n}. ${ph.night ? 'Nacht' : 'Tages'}stunde` },
       h('span', { class: 'ph-g' }, PLANETS[ph.k][0] + '\uFE0E'),
-      h('span', {}, h('b', {}, hourName(ph.k)), h('small', {}, `${fmtTime(ph.from)} – ${fmtTime(ph.to)}`))) : '',
-    pl ? h('div', { class: 'astro-place', title: 'Aszendent und Häuser für diesen Ort' }, 'AC für ' + pl.name) : '');
+      h('span', {}, h('b', {}, hourName(ph.k)), h('small', {}, `${fmtTime(ph.from)} – ${fmtTime(ph.to)}`))) : '');
+  renderSky(now);                                                          // Sternenstand im selben Augenblick: gleiche Stände, gleiche Häuser
   clockTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadAstro(); else dayCardsFor = null; }, 60000);
 }
 // Planetenstunde: Tag und Nacht (Sonnenaufgang bis -untergang und umgekehrt) in je 12 gleiche Stunden,
@@ -934,16 +934,26 @@ function planetHour(now, pl) {
   const k = CHALDEAN[(CHALDEAN.indexOf(DAY_RULER[base.getDay()]) + i + (night ? 12 : 0)) % 7];
   return { k, n: i + 1, night, from: new Date(+start + i * len), to: new Date(+start + (i + 1) * len) };
 }
+// Stände des Augenblicks für Astro-Uhr und Sternenstand: selbst berechnet, Mondknoten und Chiron von astro.com (falls geladen).
+const skyNow = now => Object.assign({}, state.sky, skyCalc(now));
+// Aszendent und MC (ekliptikale Länge) für Zeitpunkt und Ort.
+function axes(now, pl) {
+  const R = Math.PI / 180, norm = x => ((x % 360) + 360) % 360, d = now.valueOf() / 864e5 - 10957.5;
+  const eps = (23.4393 - 3.563e-7 * d) * R, ram = norm(280.46061837 + 360.98564736629 * d + pl.lon) * R;   // Sternzeit am Ort
+  return {
+    asc: norm(Math.atan2(Math.cos(ram), -(Math.sin(ram) * Math.cos(eps) + Math.tan(pl.lat * R) * Math.sin(eps))) / R),
+    mc: norm(Math.atan2(Math.sin(ram), Math.cos(ram) * Math.cos(eps)) / R)
+  };
+}
+// Haus eines Planeten in den gleich großen Häusern der Astro-Uhr; ohne Ort null.
+function houseAt(now) {
+  const pl = store.data.prefs.place; if (!pl) return () => null;
+  const { asc } = axes(now, pl); return p => Math.floor(((p.lon - asc + 360) % 360) / 30) + 1;
+}
 // Horoskop des Augenblicks – Tierkreis, Planeten und Aspekte, dazu Aszendent, MC und gleich große Häuser
 // für den Wetter-Ort (Aszendent links). Ohne Ort steht 0° Widder links, Achsen und Häuser entfallen.
 function chartSvg(now, pl) {
-  const R = Math.PI / 180, norm = x => ((x % 360) + 360) % 360, b = Object.assign({}, state.sky, skyCalc(now));
-  let asc = 0, mc = 0;
-  if (pl) {
-    const d = now.valueOf() / 864e5 - 10957.5, eps = (23.4393 - 3.563e-7 * d) * R, ram = norm(280.46061837 + 360.98564736629 * d + pl.lon) * R;   // Sternzeit am Ort
-    asc = norm(Math.atan2(Math.cos(ram), -(Math.sin(ram) * Math.cos(eps) + Math.tan(pl.lat * R) * Math.sin(eps))) / R);
-    mc = norm(Math.atan2(Math.sin(ram), Math.cos(ram) * Math.cos(eps)) / R);
-  }
+  const R = Math.PI / 180, b = skyNow(now), { asc, mc } = pl ? axes(now, pl) : { asc: 0, mc: 0 };
   const pt = (lon, r) => { const a = (180 + lon - asc) * R; return [(160 + r * Math.cos(a)).toFixed(1), (160 - r * Math.sin(a)).toFixed(1)]; };
   const seg = (p, q, cls) => `<line class="${cls}" x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}"/>`, line = (lon, r1, r2, cls) => seg(pt(lon, r1), pt(lon, r2), cls);
   const text = (lon, r, cls, s, title) => { const p = pt(lon, r); return `<text class="${cls}" x="${p[0]}" y="${p[1]}">${title ? `<title>${title}</title>` : ''}${s}</text>`; };
@@ -980,9 +990,9 @@ const PLANETS = { su: ['☉', 'Sonne'], mo: ['☽', 'Mond'], me: ['☿', 'Merkur
 const glyph = (g, title) => h('span', { class: 'gl', title }, g + '\uFE0E');
 let skyTimer = null;
 async function loadSky() {
-  const host = $('sky'); clearTimeout(skyTimer);
-  skyTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadSky(); else dayCardsFor = null; }, 20 * 6e4);
-  if (!store.remote) { const b = skyCalc(new Date()); state.sky = b; renderSky(b); return b; }   // Handy/Web: selbst berechnet
+  clearTimeout(skyTimer);
+  skyTimer = setTimeout(() => { if (state.view === 'day' && !document.hidden) loadSky(); else dayCardsFor = null; }, store.remote ? 20 * 6e4 : 6e4);
+  renderSky(new Date()); if (!store.remote) return;                        // Handy/Web: alles selbst berechnet
   try {
     const r = await fetch('/api/planeten', { headers: { 'X-MeineWoche': '1' }, cache: 'no-store' });
     if (!r.ok) throw new Error('nicht erreichbar');
@@ -995,8 +1005,8 @@ async function loadSky() {
       bodies[key] = { key, sign, deg, lon: sign * 30 + deg + (parseInt(min, 10) || 0) / 60, retro: /r\s*$/.test(min.trim()) };
     });
     if (!bodies.su || !bodies.mo) throw new Error('unerwartetes Format');
-    state.sky = bodies; renderSky(bodies); return bodies;
-  } catch { if (!host.querySelector('.sky-row')) { host.className = 'sky muted'; host.textContent = 'Der Sternenstand konnte nicht geladen werden.'; } }
+    state.sky = bodies; renderSky(new Date());
+  } catch { }                                                              // ohne astro.com fehlen nur Mondknoten und Chiron
 }
 // Ohne Desktop-Fenster (Handy, Web) werden die Stände selbst berechnet: Bahnelemente und Störungsglieder nach
 // Paul Schlyter („Computing planetary positions“), geozentrisch, Tierkreis des Tages. Ohne Mondknoten und Chiron.
@@ -1141,29 +1151,51 @@ function skyLine(d, full) {
   const list = astroEv(d).filter(e => full || !e.minor);
   return list.length ? h('div', { class: 'day-sky' + (full ? ' full' : '') }, list.map(e => astroChip(e, full))) : null;
 }
-function renderSky(b) {
-  const asc = Math.max(0, SIGN_NAMES.findIndex(n => n.toLowerCase() === String(C.ascendant || 'Skorpion').toLowerCase()));
-  const house = p => ((p.sign - asc + 12) % 12) + 1;                       // Häuser als ganze Zeichen ab dem Aszendenten
+// Wesentliche Transite des Augenblicks: ☌ □ △ ☍ mit mindestens einem langsamen Planeten, höchstens 3° Orbis, engste zuerst (ohne Mond).
+function transits(now, b) {
+  const ks = ['su', 'me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl'], later = skyCalc(new Date(now.valueOf() + 36e5)), out = [];
+  const ASP = [[0, '☌', 'Konjunktion'], [90, '□', 'Quadrat'], [120, '△', 'Trigon'], [180, '☍', 'Opposition']], dist = (x, y) => Math.abs(((x.lon - y.lon + 540) % 360) - 180);
+  ks.forEach((A, i) => ks.slice(Math.max(i + 1, 4)).forEach(B => {
+    const d = dist(b[A], b[B]), a = ASP.find(x => Math.abs(d - x[0]) <= 3); if (!a) return;
+    const orb = Math.abs(d - a[0]);
+    out.push({ a: b[A], b: b[B], g: a[1], name: a[2], orb, closing: Math.abs(dist(later[A], later[B]) - a[0]) < orb });
+  }));
+  return out.sort((x, y) => x.orb - y.orb).slice(0, 6);
+}
+// Die nächsten Stillstände, Zeichenwechsel und genauen Aspekte (ohne Mond) der kommenden zwei Wochen.
+function comingEvents(now) {
+  return [...Array(15)].flatMap((_, n) => astroEv(addDays(startOfDay(now), n))).filter(e => e.t > now && e.kind !== 'phase' && !e.minor).slice(0, 3);
+}
+const orbText = o => { const m = Math.round(o * 60); return `${Math.floor(m / 60)}°${String(m % 60).padStart(2, '0')}′`; };
+const RETRO_KEYS = ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl', 'ch'];
+function moonState(b) {
+  const elong = (b.mo.lon - b.su.lon + 360) % 360;
+  return {
+    lit: Math.round((1 - Math.cos(elong * Math.PI / 180)) * 50),
+    phase: elong < 8 || elong > 352 ? 'Neumond' : Math.abs(elong - 180) < 8 ? 'Vollmond' : elong < 180 ? 'zunehmend' : 'abnehmend',
+    icon: ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][Math.round(elong / 45) % 8]
+  };
+}
+function renderSky(now) {
+  const b = skyNow(now), house = houseAt(now), { lit, phase, icon } = moonState(b);
   const pos = p => [h('b', {}, p.deg + '°'), ' ', glyph(SIGN_GLYPHS[p.sign], SIGN_NAMES[p.sign])];
-  const elong = (b.mo.lon - b.su.lon + 360) % 360, lit = Math.round((1 - Math.cos(elong * Math.PI / 180)) * 50);
-  const phase = elong < 8 || elong > 352 ? 'Neumond' : Math.abs(elong - 180) < 8 ? 'Vollmond' : elong < 180 ? 'zunehmend' : 'abnehmend';
-  const moonIcon = ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][Math.round(elong / 45) % 8];
   const row = (p, extra) => h('div', { class: 'sky-row' }, glyph(PLANETS[p.key][0], PLANETS[p.key][1]),
     h('span', { class: 'sky-pos' }, pos(p), ' ', h('span', { class: 'sky-sign' }, SIGN_NAMES[p.sign])),
-    h('span', { class: 'sky-house', title: `${house(p)}. Haus vom Aszendenten ${SIGN_NAMES[asc]} aus` }, house(p) + '. Haus'), extra);
-  const ruler = p => p && h('span', { class: 'sky-ruler', title: `${PLANETS[p.key][1]} in ${SIGN_NAMES[p.sign]}, ${house(p)}. Haus${p.retro ? ', rückläufig' : ''}` }, glyph(PLANETS[p.key][0]), ' ', pos(p), p.retro && h('span', { class: 'rx' }, '℞'), h('span', { class: 'sky-h' }, ' · ' + house(p) + '.'));
-  const rulers = { 0: ['ma'], 1: ['ve'], 2: ['me'], 3: ['mo'], 4: ['su'], 5: ['me'], 6: ['ve'], 7: ['ma', 'pl'], 8: ['ju'], 9: ['sa'], 10: ['sa', 'ur'], 11: ['ju', 'ne'] }[asc];
-  const retro = ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl', 'ch'].map(k => b[k]).filter(p => p && p.retro);
+    house(p) && h('span', { class: 'sky-house', title: 'Haus wie in der Astro-Uhr, vom Aszendenten des Augenblicks aus' }, house(p) + '. Haus'), extra);
+  const retro = RETRO_KEYS.map(k => b[k]).filter(p => p && p.retro), tr = transits(now, b), next = comingEvents(now);
+  const part = (title, ...items) => h('div', { class: 'sky-part' }, h('h3', {}, title), ...items);
   const host = $('sky'); host.className = 'sky';
   host.replaceChildren(
     row(b.su),
-    row(b.mo, h('span', { class: 'sky-moon', title: `Mond ${phase}, ${lit} % beleuchtet` }, moonIcon + ' ' + phase + ' · ' + lit + ' %')),
-    h('div', { class: 'sky-row' }, h('span', { class: 'gl ac', title: 'Dein Aszendent' }, 'AC'),
-      h('span', { class: 'sky-pos' }, glyph(SIGN_GLYPHS[asc], SIGN_NAMES[asc]), ' ', h('span', { class: 'sky-sign' }, SIGN_NAMES[asc])),
-      h('span', { class: 'sky-rulers', title: 'Herrscher des Aszendenten' }, rulers.map(k => ruler(b[k])))),
-    h('div', { class: 'sky-retro' }, h('span', { class: 'rx big', title: 'Rückläufig' }, '℞'),
-      retro.length ? retro.map(p => h('span', { class: 'chip', title: `${PLANETS[p.key][1]} rückläufig in ${SIGN_NAMES[p.sign]}, ${house(p)}. Haus` }, glyph(PLANETS[p.key][0]), ' ', pos(p))) : h('span', { class: 'muted small' }, 'kein Planet rückläufig')));
-  $('skyTime').textContent = fmtTime(new Date()) + ' Uhr';
+    row(b.mo, h('span', { class: 'sky-moon', title: `Mond ${phase}, ${lit} % beleuchtet` }, icon + ' ' + phase + ' · ' + lit + ' %')),
+    part('Rückläufig', retro.length ? h('div', { class: 'sky-retro' }, retro.map(p => h('span', { class: 'chip', title: `${PLANETS[p.key][1]} rückläufig in ${SIGN_NAMES[p.sign]}${house(p) ? `, ${house(p)}. Haus` : ''}` },
+      glyph(PLANETS[p.key][0]), ' ', PLANETS[p.key][1], ' ', pos(p)))) : h('span', { class: 'muted small' }, 'kein Planet rückläufig')),
+    part('Transite', ...(tr.length ? tr.map(t => h('div', { class: 'sky-tr', title: `${orbText(t.orb)} vom genauen Aspekt entfernt, ${t.closing ? 'wird enger' : 'löst sich'}` },
+      h('span', { class: 'sky-g' }, sym(PLANETS[t.a.key][0] + t.g + PLANETS[t.b.key][0])), h('span', {}, `${PLANETS[t.a.key][1]} ${t.name} ${PLANETS[t.b.key][1]}`),
+      h('span', { class: 'sky-when' }, orbText(t.orb)))) : [h('span', { class: 'muted small' }, 'kein enger Aspekt der langsamen Planeten')])),
+    next.length ? part('Demnächst', ...next.map(e => h('div', { class: 'sky-tr', title: `${fmtTime(e.t)} Uhr` },
+      h('span', { class: 'sky-g' + (e.cls === 'rx' ? ' rx' : '') }, sym(e.g)), h('span', {}, e.label), h('span', { class: 'sky-when' }, fmtDate(e.t, { day: 'numeric', month: 'numeric' }))))) : '');
+  $('skyTime').textContent = fmtTime(now) + ' Uhr';
 }
 
 /* ---------- Auf- und Untergang von Sonne und Mond (Formeln nach SunCalc von V. Agafonkin, BSD-Lizenz) ---------- */
@@ -1214,21 +1246,17 @@ function riseSetHtml(day) {
   return `<p><b>Sonne</b> Aufgang ${t(s.rise)} · Untergang ${t(s.set)}<br /><b>Mond</b> Aufgang ${t(m.rise)} · Untergang ${t(m.set)}<br /><span style="color:#777777;font-size:9pt">${esc(pl.name)}</span></p>`;
 }
 // Sternenstand als Text für die Tagebuch-Seite (gleiche Angaben wie in der Karte).
-function skyHtml(b) {
-  const asc = Math.max(0, SIGN_NAMES.findIndex(n => n.toLowerCase() === String(C.ascendant || 'Skorpion').toLowerCase()));
+function skyHtml(now) {
+  const b = skyNow(now), house = houseAt(now), { lit, phase, icon } = moonState(b);
   // Symbole wie in der Karte; die Schriftangabe hält sie in OneNote einfarbig (sonst erscheinen sie als bunte Emoji).
   const sym = g => `<span style="font-family:'Segoe UI Symbol'">${g}︎</span>`, pg = p => sym(PLANETS[p.key][0]);
-  const house = p => ((p.sign - asc + 12) % 12) + 1, pos = p => `<b>${p.deg}°</b> ${sym(SIGN_GLYPHS[p.sign])}`;
-  const elong = (b.mo.lon - b.su.lon + 360) % 360, lit = Math.round((1 - Math.cos(elong * Math.PI / 180)) * 50);
-  const phase = elong < 8 || elong > 352 ? 'Neumond' : Math.abs(elong - 180) < 8 ? 'Vollmond' : elong < 180 ? 'zunehmend' : 'abnehmend';
-  const moonIcon = ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][Math.round(elong / 45) % 8];
-  const rulers = { 0: ['ma'], 1: ['ve'], 2: ['me'], 3: ['mo'], 4: ['su'], 5: ['me'], 6: ['ve'], 7: ['ma', 'pl'], 8: ['ju'], 9: ['sa'], 10: ['sa', 'ur'], 11: ['ju', 'ne'] }[asc];
-  const retro = ['me', 've', 'ma', 'ju', 'sa', 'ur', 'ne', 'pl', 'ch'].map(k => b[k]).filter(p => p && p.retro);
+  const pos = p => `<b>${p.deg}°</b> ${sym(SIGN_GLYPHS[p.sign])}`, place = p => `${pg(p)} ${pos(p)} ${SIGN_NAMES[p.sign]}${house(p) ? ` · ${house(p)}. Haus` : ''}`;
+  const retro = RETRO_KEYS.map(k => b[k]).filter(p => p && p.retro), tr = transits(now, b);
   const lines = [
-    `${pg(b.su)} ${pos(b.su)} ${SIGN_NAMES[b.su.sign]} · ${house(b.su)}. Haus`,
-    `${pg(b.mo)} ${pos(b.mo)} ${SIGN_NAMES[b.mo.sign]} · ${house(b.mo)}. Haus · ${moonIcon} ${phase}, ${lit} %`,
-    `<b>AC</b> ${sym(SIGN_GLYPHS[asc])} ${SIGN_NAMES[asc]} · ` + rulers.map(k => b[k]).filter(Boolean).map(p => `${pg(p)} ${pos(p)}${p.retro ? ' ℞' : ''} (${house(p)}. Haus)`).join(' · '),
-    `<b>℞</b> ` + (retro.length ? retro.map(p => `${pg(p)} ${pos(p)}`).join(' · ') : 'kein Planet rückläufig')
+    place(b.su),
+    `${place(b.mo)} · ${icon} ${phase}, ${lit} %`,
+    `<b>℞</b> ` + (retro.length ? retro.map(p => `${pg(p)} ${pos(p)}`).join(' · ') : 'kein Planet rückläufig'),
+    ...tr.map(t => `${pg(t.a)} ${sym(t.g)} ${pg(t.b)} ${PLANETS[t.a.key][1]} ${t.name} ${PLANETS[t.b.key][1]} (${orbText(t.orb)})`)
   ];
   return `<p>${lines.join('<br />')}</p>`;
 }
@@ -1264,7 +1292,7 @@ async function chooseWeatherPlace() {
 }
 // Aktueller Standort per GPS für Wetter, Astro-Uhr und Tagebuch. prefs.placeGps === false heißt: fester Ort gewählt.
 // Der Ortsname kommt von BigDataCloud (kostenlose Rückwärtssuche ohne Schlüssel); ohne Antwort „Aktueller Standort“.
-function placeChanged() { loadWeather(); if (store.remote && state.view === 'day') loadAstro(); }
+function placeChanged() { loadWeather(); if (state.view === 'day') { if (store.remote) loadAstro(); else renderSky(new Date()); } }
 function geoPosition(maxAge) {
   return new Promise((res, rej) => {
     if (!navigator.geolocation) return rej(new Error('Kein Standortdienst'));
