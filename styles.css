@@ -786,3 +786,10 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 .vl-view p{margin:0 0 4px;min-height:1.45em}.vl-view ul{margin:0 0 4px;padding-left:20px}
 .vl-view a{pointer-events:none;color:var(--accent-strong)}
 @media (max-width:640px){.vl-cols{grid-template-columns:1fr}.vl-text{min-height:200px}.vl-box{padding:14px}.vl-box .segmented button{padding:5px 10px}}
+/* Tags in allen Einträgen bearbeiten */
+.jr-tags-edit{font-size:12.5px;padding:2px 9px;border-radius:999px;line-height:1.4;white-space:nowrap;flex:none}
+.jr-tagwrap{display:grid;gap:10px;padding:18px 20px}.jr-tagdlg{display:grid;gap:10px}.jr-tagdlg form{padding:0}
+.jr-tagrows{display:grid}
+.jr-tagrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.jr-tagname{flex:1;min-width:0;overflow-wrap:anywhere}.jr-tagname small{color:var(--ink-3)}
+.jr-tagask{display:grid;gap:10px}.jr-tagask p{margin:0}.jr-tagask label{display:grid;gap:4px}
