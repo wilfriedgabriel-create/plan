@@ -1243,6 +1243,15 @@ function renderSky(now) {
       ? retro.map(p => h('span', { class: 'chip', title: `${PLANETS[p.key][1]} rückläufig, ${p.deg}° ${SIGN_NAMES[p.sign]}${house(p) ? `, ${house(p)}. Haus` : ''}` }, glyph(PLANETS[p.key][0])))
       : h('span', { class: 'muted small' }, 'kein Planet')));
   $('skyTime').textContent = fmtTime(now) + ' Uhr';
+  if ($('skyToggle')) $('skyShort').replaceChildren(...[b.su, b.mo].map(p => h('span', {}, glyph(PLANETS[p.key][0]), glyph(SIGN_GLYPHS[p.sign]))));
+}
+// Handy: Sternenstand als kleiner Knopf oben rechts (Sonne und Mond im Zeichen), Antippen klappt die Karte auf. Anfangs zugeklappt, der Zustand bleibt gemerkt.
+function phoneSkyToggle() {
+  const KEY = 'mw-sky-auf', saved = () => { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } };
+  const btn = h('button', { id: 'skyToggle', class: 'sky-toggle', 'aria-label': 'Sternenstand', 'aria-controls': 'sky' }, h('span', { id: 'skyShort', class: 'sky-short' }), h('span', { class: 'sky-arrow', 'aria-hidden': 'true' }, '▾'));
+  const show = open => { document.body.classList.toggle('sky-open', open); btn.setAttribute('aria-expanded', String(open)); };
+  btn.onclick = () => { const open = !document.body.classList.contains('sky-open'); show(open); try { localStorage.setItem(KEY, open ? '1' : '0'); } catch { } };
+  document.querySelector('.topbar').append(btn); show(saved());
 }
 
 /* ---------- Auf- und Untergang von Sonne und Mond (Formeln nach SunCalc von V. Agafonkin, BSD-Lizenz) ---------- */
@@ -1439,6 +1448,7 @@ async function init() {
   await store.init();
   document.body.classList.toggle('web', !store.remote);   // ohne Desktop-Programm (Handy, Web): Astro-Uhr und Seelenkalender ausblenden
   document.body.classList.toggle('phone', MOBILE);        // Handy: nur Tagesansicht als Liste
+  if (MOBILE) phoneSkyToggle();
   document.body.classList.toggle('quick', QUICK);         // Notizfenster: nur der Editor
   // Handy/Web: Oberfläche für den Start ohne Netz bereithalten (sw.js); im Windows-Fenster nicht nötig
   if ('serviceWorker' in navigator && !HOST && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
