@@ -325,6 +325,31 @@ body.phone .calendar-card{min-height:0}
 .phone-day .ev{padding:9px 12px}.phone-day .ev-title{font-size:15px}.phone-day .ev-time{font-size:13px}
 .phone-day .tk{padding:8px 10px;font-size:14px}
 .phone-add{align-self:flex-start;margin-top:4px}
+/* Kopf: Zeitraum und Tagebuch in einer Zeile, Sternenstand als Knopf oben rechts */
+body.phone .topbar{position:relative}
+body.phone .brand{flex:1 0 100%}body.phone .brand h1{padding-right:110px}
+body.phone .period{min-width:0}
+body.phone .topbar>.spacer,body.phone .status:not(.show){display:none}
+body.phone .topbar>.journal-btn{order:1;margin:0 0 0 auto}
+body.phone .nav{order:0}
+body.phone .status{order:2}body.phone .weather{order:3}body.phone .actions{order:4}
+.sky-toggle{position:absolute;top:8px;right:14px;display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-2)}
+.sky-short{display:inline-flex;gap:7px}.sky-short .gl{font-size:15px;white-space:nowrap}
+.sky-arrow{font-size:11px;transition:transform .2s}
+.sky-toggle[aria-expanded="true"]{background:var(--accent-soft);border-color:var(--accent)}.sky-toggle[aria-expanded="true"] .sky-arrow{transform:rotate(180deg)}
+body.phone:not(.sky-open) .left{display:none!important}
+/* Reihenfolge: Tagesplan, direkt darunter die Aufgaben, Outlook und OneNote ganz unten */
+body.phone .app{height:auto;min-height:100vh}
+body.phone .layout{grid-template-columns:minmax(0,1fr)!important;align-content:start;gap:12px}
+body.phone .side{overflow:visible;gap:12px}
+body.phone .side .apps{order:9}
+body.phone .tasks-card{flex:none;min-height:0}
+body.phone .tasks{max-height:50vh}
+/* Tagesplan größer */
+.phone-day{gap:10px;padding:14px}
+.phone-day .ev{padding:13px 14px}.phone-day .ev-title{font-size:17.5px}.phone-day .ev-time{font-size:15px}
+.phone-day .tk{padding:12px;font-size:16px}.phone-day .tk-title{font-size:16px}
+body.phone .phone-day .nt{padding:12px 14px;font-size:17px}body.phone .phone-day .nt-time{font-size:15px}
 
 /* ---------- Schmale Fenster ---------- */
 @media (max-width:1200px){.layout{grid-template-columns:minmax(0,1fr) 300px}}
