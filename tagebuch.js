@@ -384,6 +384,7 @@ function tbDlgSize(d) {   // Größe des Fensters am PC: an der Ecke ziehbar, wi
   d.style.setProperty('--dlg-h', d.clientHeight + 'px');
 }
 function tbCloseDlg() {   // true = geschlossen
+  if (tb.tagBusy) return false;   // Tags werden gerade in allen Einträgen geändert
   const ed = tb.ed;
   if (ed && ed.dirty && !confirm('Ungespeicherte Änderungen verwerfen?')) return false;
   if (ed && ed.dirty) tbDraftClear();
@@ -1108,7 +1109,7 @@ function tbRenderTags() {
   const count = new Map();
   for (const m of tbLive()) for (const t of m.tags || []) { const k = t.toLowerCase(), c = count.get(k); count.set(k, c ? { t: c.t, n: c.n + 1 } : { t, n: 1 }); }
   const tags = [...count.values()].sort((a, b) => b.n - a.n || a.t.localeCompare(b.t, 'de'));
-  $('jrTags').replaceChildren(...(tags.length ? tags.map(({ t, n }) => h('button', { type: 'button', class: 'jr-tag' + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), onclick: () => tbFilterTag(t) }, '#' + t, h('small', {}, ' ' + n)))
+  $('jrTags').replaceChildren(...(tags.length ? [h('button', { type: 'button', class: 'jr-tags-edit', title: 'Tags in allen Einträgen umbenennen oder löschen', onclick: () => tbTagsDlg() }, '✎ Bearbeiten')] : []), ...(tags.length ? tags.map(({ t, n }) => h('button', { type: 'button', class: 'jr-tag' + (tb.filter.tag.toLowerCase() === t.toLowerCase() ? ' on' : ''), onclick: () => tbFilterTag(t) }, '#' + t, h('small', {}, ' ' + n)))
     : [h('span', { class: 'muted small' }, 'Tags entstehen beim Schreiben mit #wort oder im Feld „Tags“.')]));
   const dl = $('jrTagList'); if (dl) dl.replaceChildren(...tags.map(({ t }) => h('option', { value: t })));
   // Ein- und Ausklappen (am PC); zugeklappt zeigt der Kopf die Zahl der Tags und einen gewählten Tag.
@@ -1120,6 +1121,102 @@ function tbRenderTags() {
     $('jrTagsInfo').textContent = zu ? (tb.filter.tag ? '#' + tb.filter.tag + ' · ' : '') + tags.length : '';
     head.onclick = () => { tb.tagsOpen = zu; tbRenderTags(); };
   }
+}
+
+/* ---------- Tags in allen Einträgen umbenennen oder löschen (Knopf „Bearbeiten“ in der Karte „Tags“) ---------- */
+const tbTagHas = (m, t) => (m.tags || []).some(x => tbNorm(x) === tbNorm(t));
+function tbTagSwap(o, from, to) {   // to = '' löscht; im Text wird #alt zu #neu, beim Löschen fällt nur das # weg
+  const k = tbNorm(from);
+  const text = String(o.text || '').replace(tbTagRe, (all, pre, t) => tbNorm(t) === k ? pre + (to ? '#' + to : t) : all);
+  const tags = (o.tags || []).flatMap(t => tbNorm(t) === k ? (to ? [to] : []) : [t]);
+  return { ...o, text, tags: tbTagsOf(tags, text) };
+}
+async function tbTagFresh() {   // Verzeichnis neu holen, damit auch Einträge von anderen Geräten dabei sind
+  if (!tbOnline()) throw new Error('Ohne Netz geht das nicht – bitte später noch einmal.');
+  if ((await tbOut.get()).length) await tbFlush();
+  if ((await tbOut.get()).length) throw new Error('Ohne Netz geschriebene Einträge sind noch nicht übertragen – bitte später noch einmal.');
+  if (state.demo) return;
+  const r = await tbStore.loadIndex();
+  tb.index = tbMerge(r.index, tb.index); tb.etag = r.etag; tb.loaded = true;
+}
+async function tbTagRun(ids, from, to, progress) {   // ändert die Objekte; ein erneuter Lauf holt Fehlgeschlagenes nach
+  const todo = [...ids], fails = []; let metas = [], done = 0, pushing = Promise.resolve();
+  const push = () => { const part = metas; metas = []; return pushing = pushing.then(() => part.length ? tbPushIndex(part) : null); };
+  const worker = async () => {
+    while (todo.length) {
+      const id = todo.shift();
+      try {
+        const obj = { ...tbTagSwap(await tbStore.loadObj(id), from, to), updated: new Date().toISOString() };   // immer der Stand aus OneDrive, nicht der Zwischenspeicher
+        await tbStore.saveObj(obj);
+        tb.objs.set(id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + id), obj);
+        metas.push(tbMeta(obj));
+        if (metas.length >= 50) await push();
+      } catch (e) { fails.push(e); if (tbOffline(e)) todo.length = 0; }
+      progress(++done);
+    }
+  };
+  await Promise.all([0, 1, 2, 3].map(worker));
+  await push();
+  return fails;
+}
+function tbTagsDlg() {
+  const d = $('jrDlg'), hint = h('p', { class: 'dlg-hint', role: 'status' });
+  const say = (t, cls) => { hint.textContent = t || ''; hint.className = 'dlg-hint' + (cls ? ' ' + cls : ''); };
+  const n = c => c === 1 ? '1 Eintrag' : c + ' Einträgen';
+  const all = () => { const c = new Map(); for (const m of tbLive()) for (const t of m.tags || []) { const k = tbNorm(t), x = c.get(k); c.set(k, { t: x ? x.t : t, n: x ? x.n + 1 : 1 }); } return [...c.values()].sort((a, b) => a.t.localeCompare(b.t, 'de')); };
+  const box = h('div', { class: 'jr-tagdlg' }); let q = '';
+  const btn = (label, onclick, cls = 'ghost') => h('button', { type: 'button', class: cls, onclick }, label);
+  const list = () => {
+    const rows = h('div', { class: 'jr-tagrows' });
+    const paint = () => {
+      const hits = all().filter(x => !q || tbNorm(x.t).includes(tbNorm(q).replace(/^#/, '')));
+      rows.replaceChildren(...(hits.length ? hits.map(x => h('div', { class: 'jr-tagrow' }, h('span', { class: 'jr-tagname' }, '#' + x.t, h('small', {}, ' ' + x.n)),
+        btn('Umbenennen', () => rename(x.t)), btn('Löschen', () => ask(x.t, ''), 'ghost danger-text'))) : [h('p', { class: 'muted' }, 'Kein Tag gefunden.')]));
+    };
+    box.replaceChildren(h('input', { type: 'search', placeholder: 'Tag suchen …', 'aria-label': 'Tag suchen', value: q, oninput: e => { q = e.target.value; paint(); } }), rows);
+    paint();
+  };
+  const rename = (from, value = from) => {
+    say('');
+    const f = h('input', { value, 'aria-label': 'Neuer Name', autocomplete: 'off', maxlength: '60' });
+    box.replaceChildren(h('form', { class: 'jr-tagask', onsubmit: e => {
+      e.preventDefault();
+      let to = f.value.trim().replace(/^#/, '').replace(/\s+/g, '-');
+      if (!/^[\p{L}\p{N}_-]{2,}$/u.test(to)) return say('Bitte mindestens zwei Zeichen, nur Buchstaben, Ziffern, - und _.', 'error');
+      if (to === from) return say('Das ist der bisherige Name.', 'error');
+      const same = tbNorm(to) !== tbNorm(from) && tbAll().flatMap(m => m.tags || []).find(t => tbNorm(t) === tbNorm(to));
+      ask(from, same || to);
+    } }, h('label', {}, `#${from} umbenennen in`, f), h('div', { class: 'dlg-actions' }, h('span', { class: 'spacer' }), btn('Zurück', () => { say(''); list(); }), h('button', { type: 'submit', class: 'primary' }, 'Weiter'))));
+    f.focus(); f.select();
+  };
+  const ask = async (from, to) => {
+    box.replaceChildren(); say('Betroffene Einträge werden gezählt …');
+    try { await tbTagFresh(); } catch (e) { list(); return say(errText(e), 'error'); }
+    if (!box.isConnected) return;
+    say('');
+    const hit = tbAll().filter(m => tbTagHas(m, from)), hid = hit.filter(m => m.hidden).length;
+    if (!hit.length) { list(); return say(`#${from} kommt in keinem Eintrag mehr vor.`); }
+    const merge = to && tbNorm(to) !== tbNorm(from) && tbAll().some(m => tbTagHas(m, to));
+    box.replaceChildren(h('div', { class: 'jr-tagask' },
+      h('p', {}, h('b', {}, to ? `#${from} in ${n(hit.length)} in #${to} umbenennen?` : `#${from} aus ${n(hit.length)} löschen?`)),
+      hid && !tb.showHidden ? h('p', {}, hid === 1 ? 'Davon ist 1 verborgen.' : `Davon sind ${hid} verborgen.`) : null,
+      merge ? h('p', {}, `#${to} gibt es schon. Beide Tags werden zusammengelegt und lassen sich danach nicht mehr trennen.`) : null,
+      to ? null : h('p', {}, 'Die Einträge bleiben erhalten. Steht der Tag im Text, bleibt das Wort ohne # stehen. Das Löschen lässt sich nicht rückgängig machen.'),
+      h('div', { class: 'dlg-actions' }, h('span', { class: 'spacer' }), btn('Abbrechen', list), btn(to ? 'Umbenennen' : 'Löschen', () => run(from, to, hit.map(m => m.id)), to ? 'primary' : 'ghost danger-text'))));
+  };
+  const run = async (from, to, ids) => {
+    tb.tagBusy = true; box.replaceChildren();
+    const progress = i => say(`${i} von ${ids.length} geändert …`); progress(0);
+    let fails = [];
+    try { fails = await tbTagRun(ids, from, to, progress); } catch (e) { fails = [e]; } finally { tb.tagBusy = false; }
+    if (!fails.length && tbNorm(tb.filter.tag) === tbNorm(from)) tb.filter.tag = to;
+    tbRefreshViews(); list();
+    if (fails.length) say(`Nicht alles konnte geändert werden (${errText(fails[0])}). Bitte noch einmal ausführen, dann wird der Rest nachgeholt.`, 'error');
+    else say(to ? `#${from} heißt jetzt #${to} (in ${n(ids.length)}).` : `#${from} wurde aus ${n(ids.length)} gelöscht.`);
+  };
+  d.className = 'dlg jr-dlg';
+  d.replaceChildren(h('div', { class: 'jr-tagwrap' }, h('div', { class: 'dlg-head' }, h('h2', {}, 'Tags bearbeiten'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Schließen', title: 'Schließen (Esc)', onclick: tbLeaveDlg }, '×')), hint, box));
+  list(); tbShowDlg();
 }
 
 /* ---------- Karte „Notizen“ in der Tagesansicht von MyWeek ---------- */
