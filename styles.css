@@ -797,6 +797,10 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 .jr-tag.col:hover{border-color:var(--tc)}
 .jr-tag.col.on{background:var(--tc);color:#fff}
 .jr-text .jr-tag.col{background:none}
+.jr-tag.col.hell,.jr-text .jr-tag.col.hell{background:color-mix(in srgb,var(--tc) 50%,var(--surface));color:color-mix(in srgb,var(--tc) 12%,var(--ink))}
+.jr-tag.col.hell.on{background:var(--tc);color:#1d2a26}
+.jr-tag.col.hell small{color:inherit;opacity:.8}
+@media (prefers-color-scheme:dark){.jr-tag.col.hell:not(.on),.jr-text .jr-tag.col.hell:not(.on){background:color-mix(in srgb,var(--tc) 22%,var(--surface));color:color-mix(in srgb,var(--tc) 70%,var(--ink))}}
 .jr-tagname .jr-tag{cursor:default}
 .jr-sw{width:24px;height:24px;padding:0;border-radius:50%;flex:none;background:var(--tc);border:1px solid transparent}
 .jr-sw:hover:not(:disabled){background:var(--tc);box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--line)}
