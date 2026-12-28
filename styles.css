@@ -767,3 +767,22 @@ body.quick #jrDlg{position:fixed;inset:46px 0 0 0;width:100%;max-width:none;heig
 @media (hover:none){.task-note{opacity:1}}
 .journal.jr-dropping{outline:3px dashed var(--accent);outline-offset:-8px}
 .journal.jr-dropping::after{content:"Bilder hier ablegen – Datum, Ort und Wetter kommen aus dem Bild";position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--surface);color:var(--ink);padding:14px 20px;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.18);pointer-events:none;z-index:50}
+
+/* ---------- Vorlagen für OneNote ---------- */
+.vl-dlg{width:min(860px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+.vl-box{display:grid;gap:10px;padding:18px 20px}
+.vl-box>*{min-width:0}
+.vl-box .segmented{justify-self:start;max-width:100%}
+.vl-box p{margin:0}
+.vl-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.vl-chips button{padding:3px 9px;font-size:12.5px}
+.vl-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.vl-cols>div{display:flex;flex-direction:column}
+.vl-cap{font-size:12px;color:var(--ink-2);margin-bottom:4px}
+.vl-text{flex:1;min-height:300px;font-size:14px}
+.vl-view{flex:1;min-height:120px;max-height:420px;overflow:auto;padding:10px 14px;border:1px solid var(--line);border-radius:9px;font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.vl-view :is(h1,h2,h3){text-transform:none;letter-spacing:0;color:var(--ink)}
+.vl-view h1{font-size:19px;margin:0 0 8px}.vl-view h2{font-size:16px;margin:12px 0 4px}.vl-view h3{font-size:14px;margin:10px 0 4px}
+.vl-view p{margin:0 0 4px;min-height:1.45em}.vl-view ul{margin:0 0 4px;padding-left:20px}
+.vl-view a{pointer-events:none;color:var(--accent-strong)}
+@media (max-width:640px){.vl-cols{grid-template-columns:1fr}.vl-text{min-height:200px}.vl-box{padding:14px}.vl-box .segmented button{padding:5px 10px}}
