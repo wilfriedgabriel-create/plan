@@ -281,7 +281,7 @@ async function refresh() {
     part(loadTasks().then(render), 'Aufgaben'),
     part(loadSections(), 'OneNote')
   ]);
-  tbLoad(tb.open); vlSync();
+  tbLoad(tb.open); vlSync(); tbColSync();
   if (problems.length) status(problems.join(' · '), 'error');
   else if (!$('status').classList.contains('error')) status('Aktualisiert um ' + fmtTime(new Date()) + ' Uhr.');
 }
