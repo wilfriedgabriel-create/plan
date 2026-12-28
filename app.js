@@ -594,8 +594,10 @@ function openApp(name) {
 }
 const openOneNote = link => openExternal(link?.clientUrl || link?.webUrl);
 async function resolveLink(link) {
-  if (link.clientUrl || !link.pageId || !state.account) return link;
-  try { const p = await graph(`/me/onenote/pages/${link.pageId}?$select=id,links`); link.clientUrl = p.links?.oneNoteClientUrl?.href; link.webUrl = p.links?.oneNoteWebUrl?.href; store.save(); } catch { }
+  // Der Abschnitt „Tagebuch“ heißt jetzt „Work“: Links mit dem alten Dateinamen einmal neu holen.
+  const old = /\/Tagebuch\.one/i.test(link.clientUrl || '');
+  if ((link.clientUrl && !old) || !link.pageId || !state.account) return link;
+  try { const p = await graph(`/me/onenote/pages/${link.pageId}?$select=id,links`); link.clientUrl = p.links?.oneNoteClientUrl?.href || link.clientUrl; link.webUrl = p.links?.oneNoteWebUrl?.href || link.webUrl; store.save(); } catch { }
   return link;
 }
 function sectionByName(name) { return state.sections.find(s => s.displayName.trim().toLowerCase() === name.toLowerCase()); }
@@ -833,36 +835,36 @@ async function weekPage() {
 }
 
 /* ---------- Tagesseite: Tagebuch, Seelenkalender, Tageshoroskop ---------- */
+// Ziel der Tagesseiten: Notizbuch „Journal“, Abschnitt „Work“ (früher „Persönlich“ › „Tagebuch“).
+// Microsoft kann das umbenannte Notizbuch weiter als „Persönlich“ melden (der OneDrive-Ordner heißt noch so), daher gelten beide Namen.
+const DIARY_TARGET = 'Journal › Work', DIARY_MISSING = 'Der OneNote-Abschnitt „Work“ (Notizbuch „Journal“) wurde nicht gefunden.';
 function diarySection() {
-  const n = s => (s || '').trim().toLowerCase(), S = state.sections, nb = s => n(s.parentNotebook?.displayName);
-  return S.find(s => n(s.displayName) === 'tagebuch' && nb(s).includes('persönlich'))
-    || S.find(s => n(s.displayName).includes('tagebuch') && nb(s).includes('persönlich'))
-    || S.find(s => /^persönlich(es)? tagebuch$/.test(n(s.displayName)))
-    || S.find(s => n(s.displayName) === 'tagebuch') || S.find(s => n(s.displayName).includes('tagebuch'));
+  const n = s => (s || '').trim().toLowerCase(), nb = s => n(s.parentNotebook?.displayName);
+  const own = state.sections.filter(s => !nb(s) || ['journal', 'persönlich'].includes(nb(s)));
+  return own.find(s => n(s.displayName) === 'work') || own.find(s => n(s.displayName) === 'tagebuch');
 }
 function renderDiary() {
-  const has = store.data.links['diary:' + dayKey(state.anchor)], sec = diarySection();
+  const has = store.data.links['diary:' + dayKey(state.anchor)];
   $('diaryDay').textContent = fmtDate(state.anchor, { weekday: 'short', day: '2-digit', month: '2-digit' });
   $('diaryBtn').textContent = has ? 'OneNote-Seite öffnen' : 'OneNote-Seite anlegen';
   $('diaryBtn').disabled = !state.account;
-  $('diaryTarget').textContent = (sec ? (sec.parentNotebook?.displayName ? sec.parentNotebook.displayName + ' › ' : '') + sec.displayName : 'Persönlich › Tagebuch');
+  $('diaryTarget').textContent = DIARY_TARGET;
   tbRenderDayCard();
 }
 async function diaryPage() {
   const d = state.anchor, k = 'diary:' + dayKey(d), existing = store.data.links[k];
   if (existing) { await resolveLink(existing); return openOneNote(existing); }
   const sec = diarySection();
-  if (!sec) return status('Der OneNote-Abschnitt „Tagebuch“ (Notizbuch „Persönlich“) wurde nicht gefunden.', 'error');
+  if (!sec) return status(DIARY_MISSING, 'error');
   const isToday = dayKey(d) === dayKey(new Date()), created = isToday ? new Date() : new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
   const title = fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  if (isToday && !state.sky) await loadSky();
-  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body>${riseSetHtml(d)}${isToday ? skyHtml(new Date()) : ''}<p></p></body></html>`;
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body><p></p></body></html>`;
   $('diaryBtn').disabled = true;
   try {
     const link = pageLink(await createPage(sec.id, html));
     store.data.links[k] = link; store.save(); renderDiary();
-    status('Tagebuch-Seite angelegt.'); openOneNote(link);
-  } catch (e) { status('Tagebuch-Seite konnte nicht angelegt werden: ' + errText(e), 'error'); }
+    status('OneNote-Seite angelegt.'); openOneNote(link);
+  } catch (e) { status('OneNote-Seite konnte nicht angelegt werden: ' + errText(e), 'error'); }
   finally { renderDiary(); }
 }
 
@@ -1280,25 +1282,6 @@ const riseSet = (() => {
   }
   return { sun, moon };
 })();
-function riseSetHtml(day) {
-  const pl = store.data.prefs.place; if (!pl) return '';
-  const s = riseSet.sun(day, pl.lat, pl.lon), m = riseSet.moon(day, pl.lat, pl.lon), t = x => x ? fmtTime(x) : '–';
-  return `<p><b>Sonne</b> Aufgang ${t(s.rise)} · Untergang ${t(s.set)}<br /><b>Mond</b> Aufgang ${t(m.rise)} · Untergang ${t(m.set)}<br /><span style="color:#777777;font-size:9pt">${esc(pl.name)}</span></p>`;
-}
-// Sternenstand als Text für die Tagebuch-Seite (gleiche Angaben wie in der Karte).
-function skyHtml(now) {
-  const b = skyNow(now), house = houseAt(now), { lit, phase, icon } = moonState(b);
-  // Symbole wie in der Karte; die Schriftangabe hält sie in OneNote einfarbig (sonst erscheinen sie als bunte Emoji).
-  const sym = g => `<span style="font-family:'Segoe UI Symbol'">${g}︎</span>`, pg = p => sym(PLANETS[p.key][0]);
-  const pos = p => `<b>${p.deg}°</b> ${sym(SIGN_GLYPHS[p.sign])}`, place = p => `${pg(p)} ${pos(p)} ${SIGN_NAMES[p.sign]}${house(p) ? ` · ${house(p)}. Haus` : ''}`;
-  const retro = RETRO_KEYS.map(k => b[k]).filter(p => p && p.retro);
-  const lines = [
-    place(b.su),
-    `${place(b.mo)} · ${icon} ${phase}, ${lit} %`,
-    `<b>℞</b> ` + (retro.length ? retro.map(p => `${pg(p)} ${pos(p)}`).join(' · ') : 'kein Planet rückläufig')
-  ];
-  return `<p>${lines.join('<br />')}</p>`;
-}
 
 /* ---------- Wetter (Open-Meteo) ---------- */
 function wmo(c) {
