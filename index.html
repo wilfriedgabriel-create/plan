@@ -101,6 +101,7 @@
         <div class="row tb-onenote">
           <button id="diaryBtn" class="ghost" disabled>OneNote-Seite anlegen</button>
           <span id="diaryTarget" class="muted small">OneNote · Journal › Work</span>
+          <button type="button" class="linkish small vl-open" data-vorlage="tag" title="Vorlage für neue OneNote-Seiten bearbeiten">Vorlage</button>
         </div>
       </section>
 
@@ -118,6 +119,7 @@
           <div class="row">
             <button id="createPageBtn" class="primary">Terminnotiz erstellen</button>
             <button id="openPageBtn" class="primary hidden">In OneNote öffnen</button>
+            <button type="button" class="linkish small vl-open" data-vorlage="termin" title="Vorlage für neue OneNote-Seiten bearbeiten">Vorlage</button>
           </div>
         </div>
       </section>
@@ -131,6 +133,7 @@
         <div class="row">
           <span id="focusSaved" class="muted small"></span>
           <span class="spacer"></span>
+          <button type="button" class="linkish small vl-open" data-vorlage="woche" title="Vorlage für neue OneNote-Seiten bearbeiten">Vorlage</button>
           <button id="weekPageBtn" class="ghost" disabled>Wochenjournal in OneNote</button>
         </div>
       </section>
@@ -208,11 +211,13 @@
   <button id="quickPin" class="ghost quick-pin" aria-pressed="false" title="Immer im Vordergrund halten">📌 Vordergrund</button>
   <button id="quickJournal" class="ghost" title="Das Journal-Fenster nach vorn holen">Journal ↗</button>
 </div>
+<dialog id="vlDlg" class="dlg vl-dlg" aria-label="Vorlagen für OneNote"></dialog>
 <dialog id="jrDlg" class="dlg jr-dlg"></dialog>
 <datalist id="jrTagList"></datalist>
 <script src="config.js"></script>
 <script src="tagebuch.js"></script>
 <script src="seiten.js"></script>
+<script src="vorlagen.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

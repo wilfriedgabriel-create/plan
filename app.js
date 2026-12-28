@@ -281,7 +281,7 @@ async function refresh() {
     part(loadTasks().then(render), 'Aufgaben'),
     part(loadSections(), 'OneNote')
   ]);
-  tbLoad(tb.open);
+  tbLoad(tb.open); vlSync();
   if (problems.length) status(problems.join(' · '), 'error');
   else if (!$('status').classList.contains('error')) status('Aktualisiert um ' + fmtTime(new Date()) + ' Uhr.');
 }
@@ -767,10 +767,14 @@ async function createPageForEvent() {
   if (!state.account) return status('Im Demomodus werden keine OneNote-Seiten erstellt.', 'error');
   const sectionId = $('sectionSelect').value || sectionByName('Terminnotizen')?.id;
   if (!sectionId) return status('Kein OneNote-Abschnitt gefunden. Lege z. B. den Abschnitt „Terminnotizen“ an.', 'error');
-  const s = evStart(e), when = e.isAllDay ? fmtDate(s) + ' (ganztägig)' : s.toLocaleString('de-DE', { dateStyle: 'full', timeStyle: 'short' });
+  const s = evStart(e);
   // Seitentitel in OneNote: „Betreff - Datum“, z. B. „EW 2 - 29.11.2026“.
   const title = `${e.subject || '(Ohne Titel)'} - ${s.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}`;
-  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${new Date().toISOString()}" /></head><body><h1>${esc(e.subject)}</h1><p><b>Datum:</b> ${esc(when)}</p><p><b>Ort:</b> ${esc(e.location?.displayName || '')}</p><p><a href="${esc(backlink({ eventId: e.id }))}">Zurück zum Dashboard „Wilfrieds Journal“</a></p><h2>Vorbereitung</h2><p>Leitfrage:</p><p>Literatur und Materialien:</p><h2>Notizen</h2><p></p><h2>Aufgaben und Nachbereitung</h2><p></p></body></html>`;
+  const body = vlHtml(vlText('termin'), {
+    Betreff: esc(e.subject || '(Ohne Titel)'), Datum: esc(fmtDate(s, { dateStyle: 'full' })), Uhrzeit: e.isAllDay ? 'ganztägig' : fmtTime(s) + ' Uhr',
+    Ort: esc(e.location?.displayName || ''), Link: vlLink({ eventId: e.id })
+  });
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${new Date().toISOString()}" /></head><body>${body}</body></html>`;
   $('createPageBtn').disabled = true;
   try {
     const link = pageLink(await createPage(sectionId, html));
@@ -822,9 +826,10 @@ async function weekPage() {
   const m = mondayOf(state.anchor), from = m, to = addDays(m, 7);
   const title = `Wochenjournal – KW ${isoWeek(m)} (${fmtDate(m)} – ${fmtDate(addDays(m, 6))})`;
   const inWeek = state.events.filter(e => evStart(e) < to && evEnd(e) >= from);
-  const items = inWeek.map(e => `<li>${esc(e.subject)} – ${esc(e.isAllDay ? fmtDate(evStart(e), { weekday: 'short', day: '2-digit', month: '2-digit' }) + ', ganztägig' : evStart(e).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</li>`).join('');
+  const items = inWeek.map(e => `${esc(e.subject)} – ${esc(e.isAllDay ? fmtDate(evStart(e), { weekday: 'short', day: '2-digit', month: '2-digit' }) + ', ganztägig' : evStart(e).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}`);
   const focus = esc($('focus').value).replace(/\n/g, '<br />');
-  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title></head><body><h1>${esc(title)}</h1><p><a href="${esc(backlink({ week: k }))}">Zurück zum Dashboard „Wilfrieds Journal“</a></p><h2>Wochenfokus</h2><p>${focus}</p><h2>Termine</h2><ul>${items || '<li></li>'}</ul><h2>Gedanken und Beobachtungen</h2><p></p><h2>Wochenrückblick</h2><p></p></body></html>`;
+  const body = vlHtml(vlText('woche'), { Woche: String(isoWeek(m)), Von: fmtDate(m), Bis: fmtDate(addDays(m, 6)), Wochenfokus: focus, Termine: items, Link: vlLink({ week: k }) });
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title></head><body>${body}</body></html>`;
   $('weekPageBtn').disabled = true;
   try {
     const link = pageLink(await createPage(target.id, html));
@@ -858,7 +863,7 @@ async function diaryPage() {
   if (!sec) return status(DIARY_MISSING, 'error');
   const isToday = dayKey(d) === dayKey(new Date()), created = isToday ? new Date() : new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
   const title = fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body><p></p></body></html>`;
+  const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${created.toISOString()}" /></head><body>${vlHtml(vlText('tag'), { Datum: esc(title) })}</body></html>`;
   $('diaryBtn').disabled = true;
   try {
     const link = pageLink(await createPage(sec.id, html));
@@ -1407,6 +1412,7 @@ function bind() {
   $('evStartDate').onchange = dlgStartChanged; $('evStartTime').onchange = dlgStartChanged;
   $('editEventBtn').onclick = () => { const e = selectedEvent(); if (e) openEventDialog({ event: e }); };
   $('deleteEventBtn').onclick = () => deleteEvent(selectedEvent());
+  document.querySelectorAll('[data-vorlage]').forEach(b => { b.onclick = () => openVorlagen(b.dataset.vorlage); });
   $('createPageBtn').onclick = createPageForEvent; $('weekPageBtn').onclick = weekPage;
   $('openPageBtn').onclick = async () => { const l = store.data.links[state.selectedId]; if (l) await openEventNote(selectedEvent(), l); };
   $('focus').addEventListener('input', focusChanged);
