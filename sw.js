@@ -1,7 +1,7 @@
 /* Wilfrieds Journal – Service Worker: hält die Oberfläche für den Start ohne Netz bereit.
    Immer zuerst aus dem Netz (damit Änderungen sofort ankommen), nur ohne Verbindung aus dem Zwischenspeicher.
    Daten (Graph, OneDrive, Wetter) laufen nicht hierüber. */
-const CACHE = 'wj-oberflaeche-10', SHARE = 'wj-geteilt';
+const CACHE = 'wj-oberflaeche-11', SHARE = 'wj-geteilt';
 const SHELL = ['./', 'index.html', 'app.js', 'tagebuch.js', 'seiten.js', 'vorlagen.js', 'styles.css', 'config.js', 'manifest.webmanifest', 'icon-64.png', 'icon-128.png', 'icon-192.png', 'icon-512.png',
   'https://alcdn.msauth.net/browser/2.35.0/js/msal-browser.min.js'];
 
@@ -19,7 +19,8 @@ self.addEventListener('fetch', e => {
   const u = new URL(r.url);
   const own = u.origin === self.location.origin && !u.pathname.includes('/api/');
   if (!own && u.hostname !== 'alcdn.msauth.net') return;
-  e.respondWith(fetch(r).then(res => {
+  // Eigene Dateien immer beim Server nachfragen: GitHub Pages erlaubt sonst 10 Minuten lang die alte Fassung aus dem Browser-Zwischenspeicher
+  e.respondWith((own ? fetch(r, { cache: 'no-cache' }) : fetch(r)).then(res => {
     if (res.ok && !u.search) {   // geteilte Texte (…?text=…) nicht zwischenspeichern
       const copy = res.clone(); caches.open(CACHE).then(c => c.put(r, copy)); }
     return res;
