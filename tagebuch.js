@@ -140,13 +140,16 @@ let tbFlushing = null;
 function tbFlush() {
   if ((!state.account && !state.demo) || !tbOnline()) return Promise.resolve(0);
   return tbFlushing || (tbFlushing = (async () => {
-    const box = await tbOut.get(); let n = 0, tasks = 0;
+    const box = await tbOut.get(); let n = 0, tasks = 0, events = 0, evErr = null;
     while (box.length) {
       const e = box[0], o = e.obj;
       try {
         const tk = await tbTasksFromText(o.text, o.date, o);
         if (tk.n) { o.text = tk.text; tasks += tk.n; await tbOut.set(box); }
         if (tk.err) throw tk.err;
+        const te = await tbEventSync(o, () => msalApp.acquireTokenSilent({ scopes: WRITE_CAL, account: state.account }));   // im Hintergrund kein Anmeldefenster
+        if (te.n) { events++; await tbOut.set(box); }
+        if (te.err) { if (tbOffline(te.err)) throw te.err; evErr = te.err; }
         await tbUploadImgs(e.imgs); e.imgs = []; await tbOut.set(box);
         await tbStore.saveObj(o); tb.objs.set(o.id, o); if (!state.demo) tbDb.set(tbKey('obj:' + o.id), o);
         await tbPushIndex([tbMeta(o)]);
@@ -158,9 +161,10 @@ function tbFlush() {
         break;
       }
     }
+    if (events && !QUICK) loadEvents();
     if (n) {
       tbRefreshViews();
-      status((n === 1 ? 'Ein ohne Netz geschriebener Eintrag ist jetzt in OneDrive.' : `${n} ohne Netz geschriebene Einträge sind jetzt in OneDrive.`) + (tasks ? ` ${tasks} Aufgabe(n) in To Do angelegt.` : ''));
+      status((n === 1 ? 'Ein ohne Netz geschriebener Eintrag ist jetzt in OneDrive.' : `${n} ohne Netz geschriebene Einträge sind jetzt in OneDrive.`) + (tasks ? ` ${tasks} Aufgabe(n) in To Do angelegt.` : '') + (evErr ? ' Der Termin fehlt noch: ' + errText(evErr) : ''), evErr ? 'error' : 'info');
     }
     return n;
   })().finally(() => { tbFlushing = null; }));
@@ -313,7 +317,7 @@ function tbFindByTitle(t) {
 }
 const tbTitleOf = m => m.title || (m.excerpt || '').split('\n')[0] || TB_KIND[m.kind];
 const tbExcerpt = t => String(t || '').replace(tbLinkRe, '$1').replace(/\[ \]\s/g, '☐ ').replace(/\[>\]\s/g, '☑ ').replace(/\*\*?/g, '').replace(/\n{2,}/g, '\n').trim().slice(0, 280);
-const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject } : null, ...(o.props ? { props: o.props } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o.src === 'eingang' ? { src: o.src } : {}), ...(o.images.some(i => i.dh) ? { dh: o.images.map(i => i.dh || '') } : {}), updated: o.updated });
+const tbMeta = o => ({ id: o.id, kind: o.kind, date: o.date, time: o.time, title: o.title, excerpt: tbExcerpt(o.text), tags: o.tags, thumbs: o.images.map(i => i.id), weather: o.weather || null, refs: tbRefsOf(o.text), event: o.event ? { id: o.event.id, subject: o.event.subject, ...(o.event.auto ? { auto: true } : {}) } : null, ...(o.props ? { props: o.props } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o.src === 'eingang' ? { src: o.src } : {}), ...(o.images.some(i => i.dh) ? { dh: o.images.map(i => i.dh || '') } : {}), updated: o.updated });
 // Verborgene Einträge und Notizen (hidden) erscheinen nur, wenn „Verborgene zeigen“ an ist; im Netz nie. Links finden sie trotzdem (tbAll).
 const tbAll = () => Object.values(tb.index.items).filter(m => !m.deleted);
 const tbLive = () => tb.showHidden ? tbAll() : tbAll().filter(m => !m.hidden);
@@ -469,6 +473,90 @@ async function tbTasksFromText(text, day, note) {
   }
   return { text, n, err };
 }
+/* Neuer Eintrag → Termin in Outlook (nur Überschrift, sonst der erste Satz; ohne Text und Bild).
+   termin: 'neu' am Objekt heißt: der Termin steht noch aus. Danach event: { id, subject, when, auto: true, at } – at = Tag und Uhrzeit des Eintrags. */
+function tbEventTitle(o) {
+  const cut = t => { if (t.length <= 70) return t; const c = t.slice(0, 68), i = c.lastIndexOf(' '); return (i > 30 ? c.slice(0, i) : c).replace(/[\s,;:–-]+$/, '') + ' …'; };
+  if ((o.title || '').trim()) return o.title.trim().slice(0, 250);
+  const line = tbExcerpt(o.text).split('\n').filter(l => l.replace(tbTagRe, '').trim())
+    .map(l => l.replace(tbTagRe, '$1$2').replace(/^\s*(?:[-•*]\s+)?(?:[☐☑]\s*)?/, '').trim()).find(Boolean) || '';
+  // Satzende: . ! ? … vor einem Leerzeichen und Großbuchstaben – nicht nach Zahlen („3. Januar“) und Abkürzungen („z. B.“, „Dr.“)
+  for (const m of line.matchAll(/[.!?…]+["“”»«)]*(?=\s+["„“»(]?\p{Lu})/gu)) {
+    if (m[0][0] === '.' && /(?:^|[\s.(])(?:\d+|\p{L}|Dr|Prof|Hr|Fr|St|Nr|ca|bzw|vgl|usw|evtl|ggf|inkl|Str|Tel|Abs|Bd|Kap|Mio|Mrd)$/iu.test(line.slice(0, m.index))) continue;
+    return cut(line.slice(0, m.index + m[0].length).replace(/\.$/, ''));
+  }
+  return cut(line.replace(/([^.])\.$/, '$1'));
+}
+function tbEventTimes(o, zone) {   // 30 Minuten ab der Uhrzeit des Eintrags (höchstens bis Tagesende); ohne Uhrzeit ganztägig
+  if (!o.time) return { isAllDay: true, start: { dateTime: o.date + 'T00:00:00', timeZone: zone }, end: { dateTime: dayKey(addDays(parseDay(o.date), 1)) + 'T00:00:00', timeZone: zone } };
+  const s = new Date(o.date + 'T' + o.time), e = new Date(Math.min(+s + 30 * 6e4, +addDays(parseDay(o.date), 1))), utc = d => ({ dateTime: d.toISOString().slice(0, 19), timeZone: 'UTC' });
+  return { isAllDay: false, start: utc(s), end: utc(e) };
+}
+// Legt den ausstehenden Termin an oder zieht geänderte Überschrift und Zeit nach; ändert o. Rückgabe: { n, err }
+async function tbEventSync(o, prepare) {
+  const ev = o.event, subject = tbEventTitle(o), at = o.date + 'T' + (o.time || ''), neu = o.termin === 'neu' && !ev && o.kind === 'eintrag';
+  if (!subject || !(neu || (ev && ev.auto && (ev.subject !== subject || ev.at !== at)))) return { n: 0, err: null };
+  const body = zone => ({ ...(neu || ev.subject !== subject ? { subject } : {}), ...(neu || ev.at !== at ? tbEventTimes(o, zone) : {}) });
+  try {
+    let e;
+    if (state.demo) {
+      if (neu) demoEdits.added.push(e = { id: 'demo-tb-' + o.id, ...body('UTC'), location: { displayName: '' }, categories: [] });
+      else { e = demoEdits.added.find(x => x.id === ev.id); if (e) Object.assign(e, body('UTC')); }
+    } else {
+      if (prepare) await prepare();
+      // transactionId: ein wiederholter Versuch legt keinen zweiten Termin an
+      const send = zone => graph(neu ? '/me/events' : `/me/events/${encodeURIComponent(ev.id)}`, { ...jsonBody(neu ? 'POST' : 'PATCH', { ...body(zone), ...(neu ? { showAs: 'free', isReminderOn: false, transactionId: 'wj-' + o.id } : {}) }), scopes: WRITE_CAL });
+      try { e = await send(TZ); }
+      catch (err) {
+        if (!neu && /^404/.test(String(err.message))) return { n: 0, err: null };   // in Outlook gelöscht: so lassen
+        if (!o.time && /^400/.test(String(err.message))) e = await send('UTC'); else throw err;
+      }
+    }
+    if (!e) return { n: 0, err: null };
+    o.event = { id: e.id, subject, when: tbTimeOf(e), auto: true, at }; delete o.termin;
+    state.cache.clear();
+    return { n: 1, err: null };
+  } catch (err) { return { n: 0, err }; }
+}
+// Nachtragen: Einträge der letzten zwei Monate, die noch keinen Termin haben (ohne verborgene und solche ganz ohne Text)
+function tbEventMissing() {
+  const t = new Date(), today = dayKey(t), from = dayKey(new Date(t.getFullYear(), t.getMonth() - 2, t.getDate()));
+  return tbAll().filter(m => m.kind === 'eintrag' && !m.hidden && !m.event && !m.pending && m.date >= from && m.date <= today && tbEventTitle({ title: m.title, text: m.excerpt }))
+    .sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+}
+async function tbEventBackfill(btn) {
+  btn.disabled = true;
+  let n = 0, fail = null;
+  try {
+    await tbTagFresh();
+    const list = tbEventMissing(); if (!list.length) return status('Alle Einträge der letzten zwei Monate haben schon einen Termin.');
+    const lines = list.slice(0, 15).map(m => `${tbShortDate(m.date)}${m.time ? ', ' + m.time : ''}: ${tbEventTitle({ title: m.title, text: m.excerpt })}`);
+    if (!confirm(`${list.length === 1 ? 'Diesen Termin' : `Diese ${list.length} Termine`} in Outlook anlegen?\n\n${lines.join('\n')}${list.length > 15 ? `\n… und ${list.length - 15} weitere` : ''}`)) return;
+    if (!state.demo) await token(WRITE_CAL);   // Zustimmung einmal vorab
+    for (const m of list) {
+      status(`Termine werden nachgetragen … ${n + 1} von ${list.length}`);
+      const o = structuredClone(await tbStore.loadObj(m.id));   // immer der Stand aus OneDrive
+      if (o.event) continue;
+      o.termin = 'neu';
+      const r = await tbEventSync(o); if (r.err) throw r.err;
+      if (!r.n) continue;
+      n++; o.updated = new Date().toISOString();
+      try { await tbStore.saveObj(o); tb.objs.set(o.id, o); if (!state.demo) tbDb.set(tbKey('obj:' + o.id), o); await tbPushIndex([tbMeta(o)]); }
+      catch (e) { await tbQueueSave(o, { imgs: [], removed: [] }); throw e; }   // Verweis auf den Termin später übertragen
+    }
+  } catch (e) { fail = e; }
+  finally {
+    btn.disabled = false;
+    if (n) { tbRefreshViews(); if (!QUICK) loadEvents(); }
+    const done = n === 1 ? '1 Termin nachgetragen.' : `${n} Termine nachgetragen.`;
+    if (fail) status((n ? done + ' ' : '') + 'Nachtragen abgebrochen: ' + errText(fail) + ' – einfach noch einmal starten.', 'error'); else if (n) status(done);
+  }
+}
+async function tbEventDrop(o) {   // Eintrag gelöscht: den dazu angelegten Termin mitnehmen
+  if (state.demo) demoEdits.removed.add(o.event.id);
+  else await graph(`/me/events/${encodeURIComponent(o.event.id)}`, { method: 'DELETE', scopes: WRITE_CAL }).catch(e => { if (!/^404/.test(String(e.message))) throw e; });
+  state.cache.clear();
+}
 // Kleine Tagesübersicht im linken Streifen: Termine (mit Notiz-Knopf) und fällige Aufgaben
 function tbDayPanel(day) {
   const host = $('jrDayCard'), today = dayKey(new Date()), d0 = parseDay(day);
@@ -579,12 +667,14 @@ function tbRenderArchive() {
         return h('button', { type: 'button', class: 'jr-ar-m' + (f.period === p ? ' sel' : '') + (n ? '' : ' empty'), disabled: !n, title: `${TB_MONTHS[i]} ${y}: ${n}`, onclick: () => tbSetPeriod(p) }, TB_MONTHS[i].slice(0, 3), n ? h('small', {}, String(n)) : null);
       })) : null);
   });
+  const miss = tbEventMissing().length;
   // An diesem Tag in früheren Jahren
   const t = new Date(), md = dayKey(t).slice(5), ty = String(t.getFullYear());
   const same = tbEntries().filter(m => m.date.slice(5) === md && m.date.slice(0, 4) !== ty).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
   const det = h('details', { class: 'jr-ar', open: !!tb.archOpen || !!f.period },
     h('summary', {}, h('h2', {}, 'Archiv'), h('span', { class: 'muted small' }, live.length + ' insgesamt')),
     h('div', { class: 'jr-ar-list' }, rows),
+    miss ? h('button', { type: 'button', class: 'ghost', title: 'Für Einträge der letzten zwei Monate ohne Termin je einen Termin in Outlook anlegen (vorher Rückfrage mit Liste)', onclick: e => tbEventBackfill(e.currentTarget) }, `📅 Termine nachtragen (${miss})`) : null,
     same.length ? h('div', { class: 'jr-otd' }, h('h4', {}, 'An diesem Tag'), same.map(m => h('button', { type: 'button', class: 'jr-ref', onclick: () => tbRead(m.id) },
       h('b', { class: 'jr-otd-y' }, m.date.slice(0, 4)), m.thumbs && m.thumbs[0] ? h('img', { 'data-img': m.thumbs[0] + '-k.jpg', alt: '' }) : null, h('span', { class: 'jr-ref-title' }, tbTitleOf(m) || 'Bild')))) : null);
   det.addEventListener('toggle', () => { tb.archOpen = det.open; });
@@ -1676,6 +1766,8 @@ async function tbSave(say) {
     event: ed.event || null, task: ed.task || null, tags: tbTagsOf(f.tags, text), images: ed.imgs.map(i => ({ id: i.id, w: i.w, h: i.h, ...(i.dh ? { dh: i.dh } : {}) })),
     weather: page ? null : !o && f.date !== dayKey(new Date()) && !ed.wxKeep ? null : ed.weather, created: o ? o.created : now, updated: now
   };
+  if (o && o.event && o.event.auto && obj.event && obj.event.id === o.event.id) obj.event = o.event;   // derselbe Termin noch einmal gewählt
+  if (obj.event) delete obj.termin; else if (!o && obj.kind === 'eintrag') obj.termin = 'neu';
   const btn = $('jrDlg').querySelector('.jr-save'); btn.disabled = true;
   const queued = async () => {   // ohne Netz: auf dem Gerät behalten und später übertragen
     await tbQueueSave(obj, ed);
@@ -1708,9 +1800,20 @@ async function tbSave(say) {
     for (const id of [...ed.removed, ...(wait ? wait.removed : [])]) { tbStore.delImg(id + '.jpg').catch(() => { }); tbStore.delImg(id + '-k.jpg').catch(() => { }); }
     if (wait) await tbOut.set((await tbOut.get()).filter(x => x.obj.id !== obj.id));
     tbDraftClear(); clearTimeout(tbDraftTimer); ed.dirty = false;
+    const isNew = !obj.event, te = await tbEventSync(obj, async () => {
+      say('Termin wird eingetragen …');
+      // Fehlt am Handy noch die Zustimmung, wechselt die Seite zur Anmeldung: vorher in den Postausgang, danach geht es dort weiter
+      try { await msalApp.acquireTokenSilent({ scopes: WRITE_CAL, account: state.account }); }
+      catch (err) { if (MOBILE && err instanceof msal.InteractionRequiredAuthError) await tbQueueSave(obj, { imgs: [], removed: [] }); }
+    });
+    if (te.n) {
+      try { await tbStore.saveObj(obj); tb.objs.set(obj.id, obj); if (!state.demo) tbDb.set(tbKey('obj:' + obj.id), obj); await tbPushIndex([tbMeta(obj)]); }
+      catch { await tbQueueSave(obj, { imgs: [], removed: [] }); }   // Verweis auf den Termin später übertragen
+      if (!QUICK) loadEvents();
+    } else if (te.err && tbOffline(te.err)) await tbQueueSave(obj, { imgs: [], removed: [] });
     tbLeaveDlg(); tbRefreshViews();
     const tkMsg = tk.n ? (tk.n === 1 ? ' 1 Aufgabe in To Do angelegt.' : ` ${tk.n} Aufgaben in To Do angelegt.`) : '';
-    status((state.demo ? 'Gespeichert (Demo – nur in diesem Fenster).' : 'Im Tagebuch gespeichert.') + tkMsg);
+    status((state.demo ? 'Gespeichert (Demo – nur in diesem Fenster).' : 'Im Tagebuch gespeichert.') + tkMsg + (te.n ? (isNew ? ' Termin angelegt.' : ' Termin angepasst.') : te.err ? ' Der Termin konnte nicht eingetragen werden: ' + errText(te.err) : ''), te.err ? 'error' : 'info');
   } catch (e) {
     if (tbOffline(e)) { try { return await queued(); } catch { } }
     say('Speichern fehlgeschlagen: ' + errText(e) + (state.demo ? '' : ' – der Text bleibt als Entwurf erhalten.'), 'error');
@@ -1719,7 +1822,8 @@ async function tbSave(say) {
 
 async function tbDelete(o, say) {
   const name = o.title || `${TB_KIND[o.kind]} vom ${tbShortDate(o.date)}`;
-  if (!confirm(`„${name}“ löschen?` + (state.demo ? '' : '\nText und Bilder kommen in den Papierkorb von OneDrive und lassen sich dort wiederherstellen.'))) return;
+  const auto = o.event && o.event.auto;
+  if (!confirm(`„${name}“ löschen?` + (auto ? '\nDer dazu angelegte Termin in Outlook wird mitgelöscht.' : '') + (state.demo ? '' : '\nText und Bilder kommen in den Papierkorb von OneDrive und lassen sich dort wiederherstellen.'))) return;
   try {
     say('Wird gelöscht …');
     const box = await tbOut.get();
@@ -1729,7 +1833,9 @@ async function tbDelete(o, say) {
     await tbStore.delObj(o.id).catch(() => { });
     for (const i of o.images) { tbStore.delImg(i.id + '.jpg').catch(() => { }); tbStore.delImg(i.id + '-k.jpg').catch(() => { }); }
     tbDraftClear(); if (tb.ed) tb.ed.dirty = false;
-    tbLeaveDlg(); tbRefreshViews(); status('Gelöscht.');
+    let evErr = null; if (auto) await tbEventDrop(o).then(() => { if (!QUICK) loadEvents(); }, e => { evErr = e; });
+    tbLeaveDlg(); tbRefreshViews();
+    if (evErr) status('Eintrag gelöscht, der Termin in Outlook aber nicht: ' + errText(evErr), 'error'); else status('Gelöscht.');
   } catch (e) { say('Löschen fehlgeschlagen: ' + errText(e), 'error'); }
 }
 

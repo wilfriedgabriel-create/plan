@@ -95,7 +95,7 @@ function setEvKind(e, kind) {
 function noteLine(m) {
   const open = ev => { ev.stopPropagation(); ev.preventDefault(); tbRead(m.id); };
   return h('span', { class: 'ev-tbnote', role: 'button', tabindex: '0', title: 'Notiz lesen oder ergänzen', onclick: open, onkeydown: ev => { if (ev.key === 'Enter' || ev.key === ' ') open(ev); } },
-    h('span', { class: 'ev-tbnote-i' }, '✎'), h('span', {}, tbTitleOf(m)));
+    h('span', { class: 'ev-tbnote-i' }, '✎'), h('span', {}, m.event && m.event.auto ? 'Eintrag lesen' : tbTitleOf(m)));   // eigener Termin des Eintrags trägt schon dessen Überschrift
 }
 // Notiz ohne Termin als eigene Karte in der Tagesansicht.
 function noteChip(m) {

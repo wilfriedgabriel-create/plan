@@ -587,7 +587,7 @@ async function tbInboxRun() {
         const w = await tbWeatherAt(day, first.time, geo.lat, geo.lon);
         weather = { ...(w || { icon: '📍', text: '', temp: null }), place, lat: geo.lat, lon: geo.lon, src: 'bild' };
       }
-      obj = { v: 1, id: tbId('e'), kind: 'eintrag', date: day, time: group[0].time, title: '', text: '', event: null, task: null, tags: [], images: imgs, weather, src: 'eingang', created: now, updated: now };
+      obj = { v: 1, id: tbId('e'), kind: 'eintrag', date: day, time: group[0].time, title: '', text: '', event: null, termin: 'neu', task: null, tags: [], images: imgs, weather, src: 'eingang', created: now, updated: now };
       nNew++;
     }
     await tbStore.saveObj(obj);
